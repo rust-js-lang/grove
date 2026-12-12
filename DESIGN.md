@@ -9,7 +9,9 @@ and a local Git experiment. No runner, scheduler or VM backend has been deployed
 Grove should shorten the time from editing Rust.js to finding a wrong answer.
 A developer can land a change from the MacBook, close the lid and return to
 a reproducible verdict from the minis. Rust.js keeps its own Git history.
-GitHub receives approved snapshots after verification.
+GitHub receives approved snapshots after verification. A developer should
+be able to try Grove on an existing GitHub project without rewriting its CI
+or changing where they push.
 
 ## Contents
 
@@ -20,6 +22,7 @@ GitHub receives approved snapshots after verification.
 - [Scheduling and verification](#scheduling-and-verification)
 - [Disposable execution](#disposable-execution) and [cleanup](#completion-protocol)
 - [Trust and recovery](#trust-and-recovery)
+- [Migration from GitHub Actions](#migration-from-github-actions)
 - [GitHub publication](#github-publication)
 - [Delivery order](#delivery-order)
 
@@ -273,8 +276,9 @@ in a future implementation to avoid a guest for simple summaries.
 
 ### Version 1 contract
 
-Grove uses its own schema. Translate GitHub Actions definitions before
-use. Version 1 excludes Marketplace actions, matrices and secret forwarding.
+The native schema excludes Marketplace actions, matrices and secret forwarding
+in version 1. The [migration reader](#compatibility-boundary) translates
+supported GitHub definitions and flags missing planner capabilities.
 
 - **Definition.** Read `.grove/workflows/*.yml` at the pinned source revision.
   `on` declares events. A `call` block opts into reuse and defines the public
@@ -546,6 +550,111 @@ developer clones and the public tip, and rerun checks with missing evidence.
 Resume with one writer only. Test restore before cutover and monthly thereafter.
 A cluster-wide loss remains a risk with exclusively on-site backups.
 
+## Migration from GitHub Actions
+
+**First trial without a rewrite.** Point Grove at the existing Rust.js
+checkout. The developer keeps the same working tree, commit IDs and Bun
+commands. Evaluate CI while GitHub remains the writer. Move Git hosting
+only after the checks work independently. See [ADR 0007](adr/0007-incremental-github-migration.md).
+
+### Proposed operator experience
+
+From the Rust.js root, after a Grove runner has qualified:
+
+```sh
+grove migrate inspect
+grove migrate shadow --workflow check.yml --sha HEAD
+grove migrate compare --workflow check.yml --sha HEAD
+```
+
+These commands are design targets. The first two require no repository
+edits, runner labels, new credentials on workers or switch of Git remotes.
+Resolve HEAD to a commit once and show the SHA. Explain excluded uncommitted
+edits. Report the run ID so comparison can select it after HEAD moves.
+
+1. **Inspect** reads the pinned tree without executing project code. Follow
+   nested workflow calls and local actions. Emit one row per source job with
+   file and line, triggers, dependencies, target OS and architecture, matrix,
+   permissions, tool inputs, output consumers and proposed disposition.
+   Distinguish supported, needs mapping, blocked and intentionally external.
+   Show the smallest fix for each blocker. Never count skipped work as passing.
+2. **Shadow** runs only approved, side-effect-free checks on Grove with
+   disposable guests. Use a read-only snapshot and isolated run namespace.
+   No pushes, deployments, releases, issue edits, public status writes,
+   production cache writes or secret imports. Use captured event inputs and
+   base SHA. Block missing context. An explicit partial trial reports gaps
+   and cannot qualify a workflow.
+3. **Compare** matches a GitHub run on the same SHA, event, base and inputs
+   or accepts a previously captured run bundle. Compare expanded job and
+   case IDs, skips, failures, artifacts consumed downstream, platform
+   versions, first failure latency, full verdict time and cleanup separately.
+   Missing evidence means unknown. A matching green badge alone is insufficient.
+
+### Rust.js inventory
+
+The local tree at [a2ccd87](https://github.com/rust-js-lang/rust-js/tree/a2ccd87cbf9e6fe7a0df36c410ca933eabe9352b/.github)
+has 12 workflows, four local composite actions and 80 job definitions before
+matrix expansion. Of those jobs, 72 specify ubuntu-latest, seven call other
+workflows and one selects its host from a matrix. Nineteen use matrices.
+Regenerate the inventory for the actual migration revision.
+
+| Workflows | Proposed treatment |
+| --- | --- |
+| check.yml, test-map.yml, react-in-rust.yml, readability-passes.yml | Preserve push and path filters. Reproduce selected and full checks and the test-map artifact before switching main. |
+| nightly.yml, rustc-tests.yml, crater.yml, qualify.yml | Replay dispatch inputs, schedules, reusable calls, matrix expansion and target platforms. Assign one schedule owner at cutover. |
+| cache-prune.yml | Keep with the GitHub cache until retired. Grove cache retention is separate. |
+| issue-labels.yml, deploy-guide.yml, publish-npm-crates.yml | Keep external initially. Confirm owner and trigger policy for each. Never replay mutations during shadow runs. |
+
+### Compatibility boundary
+
+The workflow layer accepts either pinned GitHub YAML or native Grove YAML
+for a given check. Translate both to the same internal plan. Keep one source
+per check and preserve source locations for errors. Store project mappings
+and ownership in the coordinator with a versioned digest. Preview changes
+before applying them. Do not generate a second editable copy by default.
+
+- Preserve step scripts, working directories, shell behavior, exit status,
+  event filters, expressions, conditional steps, needs, concurrency, timeouts
+  and matrix semantics where proven. Resolve runtime-dependent matrices only
+  from validated upstream outputs with bounds and recorded expansion. Block
+  unsupported expressions or dynamic plans until implemented.
+- Resolve the four local actions and reusable calls from the exact commit.
+  Map approved versions of checkout, setup-node and setup-bun to Grove
+  operations with equivalent options. Keep script inputs and source paths
+  intact. Reject unknown actions, versions and options with a source location.
+- Materialize required files via declared artifact transfers. Preserve names,
+  paths, failure behavior and revision identity. Workflows needing this
+  integration wait for it. Disable optional cache operations only when the
+  miss path works and cache outputs do not alter correctness.
+- Validate Linux checks in a compatible disposable Linux guest on the cluster.
+  Match OS, CPU architecture and required tools against the reference run.
+  A native Apple Silicon pass cannot stand in for an x86 Linux result.
+  Unsupported targets stay on GitHub during trials and block offline cutover
+  when required. Never silently change runs-on.
+- Keep job tokens and secrets out of the plan. Review permissions and
+  external side effects explicitly. Use sanitized, trusted run evidence.
+
+### Developer continuity and rollback
+
+Keep `bun run push`, `bun run ci:status`, `bun run ci:check` and
+`bun run ci:bless`. Introduce a small provider boundary in Rust.js for
+dispatch, status, run history and artifact lookup before switching. Audit
+`scripts/ci.ts`, `scripts/artifacts.ts`, `scripts/testMap.ts`,
+`scripts/checkFast.ts` and tests that read workflow YAML. Resolve test maps
+and blessing patches against the exact revision and provider. Preserve the
+full-check fallback for absent maps. Keep existing review of blessing patches.
+
+Promote only after replaying a known failure, a green compiler change and a
+path-filtered change without unexplained differences. Rehearse a disconnected
+run and rollback. Record previous provider, trigger ownership, Git URLs and
+public baseline. Repeating a switch must not duplicate runs or schedules.
+
+Before moving Git, restore the previous CI provider and trigger ownership to
+roll back. After moving Git, use the [publication recovery procedure](#failure-handling)
+to reconcile unpublished commits first. Never reset worktrees or send private
+revisions to GitHub as an automatic fallback. Measure manual edits, commands,
+elapsed time and remaining blockers separately for trial and full cutover.
+
 ## GitHub publication
 
 Grove main is the development history after cutover. GitHub main is a
@@ -562,7 +671,8 @@ and complicate subsequent fast-forwards.
 
 ### Cutover checklist
 
-1. While GitHub is primary, seed a separate bare Rust.js repository from
+1. Complete the [migration gates](#developer-continuity-and-rollback).
+   While GitHub is primary, seed a separate bare Rust.js repository from
    public main and use read-only shadow runs. Do not move existing clones.
 2. Test the local check pipeline, map generation, dependency availability,
    Grove's read-only runner fetch path, status lookup and backup recovery. Inventory
@@ -578,7 +688,7 @@ and complicate subsequent fast-forwards.
    pushes and deletion. Check required reviews and status rules before the
    first cycle. If direct fast-forward is prohibited, stop and resolve the
    policy explicitly. Never bypass protection.
-5. Identify push-triggered workflows including Check, React and test-map.
+5. Identify push-triggered workflows including Check, React, readability and test-map.
    GitHub may run them once for a published batch. Move required work to the
    cluster and review external triggers before cutover. A strict mirror-only
    deployment requires separately disabling or changing external triggers.
@@ -651,7 +761,8 @@ its own credentials, history baseline, eligibility policy and approval.
 1. **Join one clean mini.** Pass the [runner acceptance tests](#runner-acceptance-tests)
    and [cleanup tests](#acceptance-tests-before-adding-cache-support)
    with no cache providers before building fleet-wide scheduling.
-2. **Measure and shadow.** Replay the same Rust.js revisions from a read-only
+2. **Measure and shadow.** Run the [migration audit](#proposed-operator-experience).
+   Replay the same Rust.js revisions from a read-only
    clone on one, three and nine minis. Measure uncached p50/p95 time to
    first failure and full verdict, queue delay, teardown and missing cases.
    Include a known failing revision, a compiler edit and a small test edit.

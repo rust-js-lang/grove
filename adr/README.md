@@ -12,6 +12,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0004](0004-two-enrollment-paths.md) | Support local and remote runner enrollment | Accepted |
 | [0005](0005-disposable-execution.md) | Make execution disposable and persistence optional | Accepted |
 | [0006](0006-reusable-actions-and-workflows.md) | Separate step reuse from workflow reuse | Accepted |
+| [0007](0007-incremental-github-migration.md) | Migrate GitHub Actions incrementally | Accepted |
 
 ## Recording a decision
 
