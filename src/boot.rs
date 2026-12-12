@@ -66,7 +66,7 @@ pub fn prepare(
     init.pad(base.len())?;
     if bun {
         for (package, path, dest) in [
-            ("bun", "package/bin/bun", "bin/bun"),
+            ("bun", "package/bin/bun", "grove-bun"),
             (
                 "cpp",
                 "usr/lib/libstdc++.so.6.0.33",

@@ -46,6 +46,9 @@ validate() {
             "/bin/sh -eu -c {}\n)\nvalidate /grove/{i}",
             literal(&cmd.run)?
         )?;
+        for r in &cmd.required {
+            writeln!(script, "read_output {} {} >/dev/null", r.owner, r.key)?;
+        }
     }
     for (key, r) in &node.outputs {
         writeln!(

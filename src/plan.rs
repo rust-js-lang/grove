@@ -89,6 +89,7 @@ pub struct Command {
     pub location: String,
     pub run: String,
     pub env: Map<String, Arg>,
+    pub required: Vec<Ref>,
 }
 #[derive(Serialize, Debug, Default)]
 pub struct Node {
@@ -371,7 +372,13 @@ impl Planner<'_> {
                         .expand(&action.steps, &inner, node, prefix)
                         .with_context(|| loc.clone())?;
                     self.stack.pop();
-                    Slot::Action(outputs(&action.interface, |s| step_ref(s, &members))?)
+                    let exports = outputs(&action.interface, |s| step_ref(s, &members))?;
+                    node.commands
+                        .last_mut()
+                        .context("empty action")?
+                        .required
+                        .extend(exports.values().cloned());
+                    Slot::Action(exports)
                 }
                 (None, Some(t), None) if step.env.is_empty() && step.with.is_empty() => {
                     ensure!(
@@ -392,7 +399,8 @@ impl Planner<'_> {
                     node.bun = true;
                     node.commands.push(Command {
                         location: loc,
-                        run: format!("test \"$(bun --version)\" = '{}'", inputs::BUN),
+                        required: vec![],
+                        run: format!("if test -f /grove-bun; then mv /grove-bun /bin/bun; fi\ntest \"$(bun --version)\" = '{}'", inputs::BUN),
                         env: Map::new(),
                     });
                     Slot::Direct(node.commands.len() - 1)
@@ -436,6 +444,7 @@ impl Planner<'_> {
                     node.commands.push(Command {
                         location: loc,
                         run: run.clone(),
+                        required: vec![],
                         env,
                     });
                     Slot::Direct(node.commands.len() - 1)

@@ -70,7 +70,7 @@ fn main() -> Result<()> {
         runner::Attempt {
             id: "qualification",
             source: &[0; 1024],
-            script: "bun --version",
+            script: "/grove-bun --version",
             bun: true,
             timeout: Duration::from_secs(30),
         },
