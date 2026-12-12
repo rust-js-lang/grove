@@ -238,11 +238,12 @@ scheduling decisions. Runners never open the database remotely.
 
 ## Runner enrollment
 
-The current [named qualification trial](adr/0015-compiler-qualification.md)
-uses a manually verified certificate, a foreground worker and one coordinator
-home. See [the loopback procedure](docs/runner-link.md#qualify-and-reuse-a-name).
-It covers the pinned compiler proof and explicit dispatch by name. Installation,
-persistent services and automatic enrollment below remain design targets.
+The [fresh worker command](docs/runner-link.md#pair-a-fresh-worker)
+implements foreground [pairing](adr/0016-runner-pairing.md) and
+[named qualification](adr/0015-compiler-qualification.md). The manual
+certificate path remains available. Both use one coordinator home and
+explicit dispatch by name. SSH join, persistent services and pool
+scheduling remain design targets.
 
 [GitHub Actions is the usability baseline](docs/research/runner-onboarding.md).
 Support two entry points when adding a second or subsequent Mac.

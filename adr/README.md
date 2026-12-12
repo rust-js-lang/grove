@@ -21,6 +21,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0013](0013-workspace-inputs.md) | Prepare Linux workspace dependencies and a shallow guest repository | Accepted |
 | [0014](0014-runner-link.md) | Delegate one plan over a mutually authenticated connection | Accepted |
 | [0015](0015-compiler-qualification.md) | Bind a named runner to its own verified compiler proof | Accepted |
+| [0016](0016-runner-pairing.md) | Pair a foreground worker with a one-use invitation | Accepted |
 
 ## Recording a decision
 

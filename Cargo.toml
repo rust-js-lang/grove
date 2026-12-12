@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22.1"
 flate2 = "1"
 libc = "0.2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }

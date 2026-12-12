@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -50,6 +51,7 @@ def check(root, repo, inputs, full, workspace):
         with subprocess.Popen([tool, *args], env=env(coordinator), cwd=repo,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as ctl:
             try:
+                assert select.select([ctl.stderr], [], [], 60)[0], "listener did not start"
                 listening = ctl.stderr.readline()
                 assert listening.startswith("Listening on 127.0.0.1:"), listening
                 assert fingerprint in listening

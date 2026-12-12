@@ -99,6 +99,12 @@ comparisons need additional coverage.
 
 ## Try a second runner process
 
+[Pair a fresh worker](docs/runner-link.md#pair-a-fresh-worker) with
+`grove runner add mini-01 --workspace --listen IP:PORT` after staging
+`rust-js-check`. Paste the one-use command on the worker and enter its
+code on the controller. Both terminals stay open through qualification.
+This path has been exercised on one Mac using separate homes.
+
 [Run a plan over loopback](docs/runner-link.md) with separate Grove homes
 and an explicit certificate on each side. The worker connects outbound,
 receives verified inputs in memory and runs disposable guests. Use
@@ -163,7 +169,7 @@ python3 -B tests/workspace.py ../rust-js
 The Python commands require Python 3.9+ for the test harness only.
 They copy the binary into temporary installations. See the
 [Mac validation report](docs/m1.md) for offline commands and timings.
-Remote enrollment, Git hosting and publication are future milestones.
+Persistent worker services, Git hosting and publication are future milestones.
 
 ## Project guide
 

@@ -4,6 +4,7 @@ mod coordinator;
 mod inputs;
 mod javascript;
 mod link;
+mod pair;
 mod plan;
 mod provision;
 mod qualification;
@@ -17,6 +18,15 @@ use anyhow::{Context, Result, ensure};
 use runner::Runner;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
 
+fn home() -> Result<PathBuf> {
+    Ok(match std::env::var_os("GROVE_HOME") {
+        Some(p) => PathBuf::from(p),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").context("missing HOME")?).join(".grove-local")
+        }
+    })
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     let mut command = args.next().unwrap_or_default();
@@ -28,11 +38,24 @@ fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT COORDINATOR.der\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
-    let qualify = if command == "qualify" {
+    if command == "pair" {
+        let address = args
+            .next()
+            .context("missing coordinator address")?
+            .parse()?;
+        let name = args.next().context("missing worker name")?;
+        let request = args.next().context("missing pairing request")?;
+        let pin = args.next().context("missing coordinator pin")?;
+        ensure!(args.next().is_none(), "unexpected argument");
+        runner::signals();
+        return pair::join(&home()?, address, name, request, pin);
+    }
+    let adding = command == "runner" && args.next_if(|v| v == "add").is_some();
+    let qualify = if command == "qualify" || adding {
         command = "run".into();
         Some(args.next().context("missing worker name")?)
     } else {
@@ -47,14 +70,19 @@ fn main() -> Result<()> {
         (command != "recover").then(|| args.next()).flatten()
     };
     let mut named = None;
+    let mut invitation = None;
     let listen = if matches!(command.as_str(), "run" | "recover") {
         match args.next().as_deref() {
             None => None,
-            Some("--runner") if command == "run" && qualify.is_none() => {
+            Some("--runner") if qualify.is_none() => {
                 named = Some((
                     args.next().context("missing worker name")?,
                     args.next().context("missing address")?.parse()?,
                 ));
+                None
+            }
+            Some("--listen") if adding => {
+                invitation = Some(args.next().context("missing address")?.parse()?);
                 None
             }
             Some("--listen") => Some((
@@ -67,11 +95,12 @@ fn main() -> Result<()> {
         None
     };
     ensure!(
-        qualify.is_none() || listen.is_some(),
+        qualify.is_none() || listen.is_some() || invitation.is_some(),
         "qualify requires --listen ADDRESS WORKER.der"
     );
     ensure!(
-        named.is_none()
+        command == "recover"
+            || named.is_none()
             || matches!(
                 arg.as_deref(),
                 Some("rust-js" | "rust-js-compiler" | "rust-js-types" | "rust-js-check")
@@ -79,9 +108,7 @@ fn main() -> Result<()> {
         "named workers require a built-in Rust.js profile"
     );
     let peer = if command == "worker" {
-        Some(PathBuf::from(
-            args.next().context("missing coordinator certificate")?,
-        ))
+        args.next().map(PathBuf::from)
     } else {
         None
     };
@@ -114,12 +141,7 @@ fn main() -> Result<()> {
     if provisioning && !provision::leader() {
         return provision::launch(std::env::args().skip(1));
     }
-    let root = match std::env::var_os("GROVE_HOME") {
-        Some(p) => PathBuf::from(p),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").context("missing HOME")?).join(".grove-local")
-        }
-    };
+    let root = home()?;
     fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
@@ -130,12 +152,15 @@ fn main() -> Result<()> {
     if command == "identity" && arg.is_none() {
         return link::export(&root);
     }
-    if let Some(path) = peer {
+    if command == "worker" {
         let _slot = runner::lock(&root.join("slot.lock"))?;
         return link::worker(
             &root,
             arg.context("missing coordinator address")?.parse()?,
-            &path,
+            match peer {
+                Some(path) => link::peer(&path)?,
+                None => pair::controller(&root)?,
+            },
         );
     }
     match command.as_str() {
@@ -154,6 +179,7 @@ fn main() -> Result<()> {
     }
     let slot = runner::lock(&root.join("slot.lock"))?;
     let local = runner::Local {
+        executable: std::env::current_exe()?,
         root: &root,
         inputs: inputs::Store::Disk(root.join("inputs")),
         id: coordinator::identity(&db)?,
@@ -214,7 +240,15 @@ fn main() -> Result<()> {
         } else {
             None
         };
-        let remote = if let Some((addr, pin)) = requested {
+        let remote = if let Some(addr) = invitation {
+            Some(pair::add(
+                &root,
+                &db,
+                qualify.as_deref().context("missing name")?,
+                addr,
+                &graph,
+            )?)
+        } else if let Some((addr, pin)) = requested {
             Some(link::listen(&root, addr, pin, Some(&graph))?)
         } else if let Some((name, addr)) = named {
             let (build, environment, js) = qualification_inputs
@@ -287,8 +321,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if command == "recover" {
-        if let Some((addr, path)) = listen {
-            let target = link::listen(&root, addr, link::peer(&path)?, None)?;
+        let recovery = match (named, listen) {
+            (Some((name, addr)), _) => Some((addr, qualification::certificate(&db, &name)?)),
+            (_, Some((addr, path))) => Some((addr, link::peer(&path)?)),
+            _ => None,
+        };
+        if let Some((addr, pin)) = recovery {
+            let target = link::listen(&root, addr, pin, None)?;
             coordinator::reconcile(&target, &db)?;
             target.close()?;
         }

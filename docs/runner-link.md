@@ -92,7 +92,7 @@ Transfer time and memory use grow with the staged inputs. The worker allows
 1 GiB of pinned boot and tool inputs and 512 MiB per assignment blob.
 
 The loopback test cannot validate a Mini's virtualization entitlement,
-capacity, firewall, sleep behavior or restart policy. Automatic enrollment,
+capacity, firewall, sleep behavior or restart policy. SSH enrollment,
 persistent service and scheduling across a pool remain future work.
 
 ## Qualify and reuse a name
@@ -143,3 +143,72 @@ Use `grove retire mini-01` only when ready to permanently disable assignments
 to this identity in this coordinator home. History remains readable.
 Retirement does not remove any software, change the worker or revoke
 its use with other coordinators.
+
+## Pair a fresh worker
+
+Start from the trusted Rust.js checkout on the controller with a signed
+Grove binary. Use a private network and restrict the listening port to
+the intended worker. Replace the example address with the controller's
+reachable IPv4 address. On a single Mac use 127.0.0.1 and set a different
+absolute GROVE_HOME in the worker terminal on the same volume as HOME.
+
+```sh
+grove stage rust-js-compiler
+grove runner add mini-01 --listen 192.168.1.10:47731
+```
+
+For the combined profile, stage and request the workspace instead.
+
+```sh
+grove stage rust-js-check
+grove runner add mini-01 --workspace --listen 192.168.1.10:47731
+```
+
+1. Copy the entire line printed by your trusted controller directly into
+   Terminal on the intended Apple Silicon Mac. Use a private user account.
+   The command uses system curl, shasum and codesign. No sudo, existing
+   Grove install, repository or SSH access is required.
+2. Check the candidate name, OS, CPU, memory and free space on the
+   controller. The worker checks virtualization support, six available
+   CPUs, 14 GiB RAM and 2 GiB free disk. Allow additional headroom for
+   macOS and input buffers. Enter the ten hex digits displayed on the
+   intended worker into the controller. Return alone rejects it. An
+   invitation allows one download and one connection within ten minutes.
+3. Keep both terminals open until qualification finishes. Save the
+   installed executable path printed on the worker as the shell variable
+   `worker`. On the controller run `grove runners` and check for a proof
+   next to the expected name. Workspace eligibility requires both proofs.
+   A successful installation alone grants no work.
+
+For each subsequent plan, start the controller first.
+
+```sh
+grove run rust-js --runner mini-01 192.168.1.10:47731
+```
+
+On the worker use the saved path and the same home.
+
+```sh
+"$worker" worker 192.168.1.10:47731
+```
+
+For an unresolved attempt, start
+`grove recover --runner mini-01 192.168.1.10:47731` on the controller
+and repeat the worker command. Wait for verified cleanup before retrying
+pairing with the same name and home. Repeat pairing to update the signed
+build. If confirmation reserved a name but the worker lost its key before
+saving it, retire the unused name and choose another. Protect keys.db
+like a private key. Never copy it to clone a worker.
+
+Normal rejection removes the private download. A power loss or killing
+the entire shell during download can leave a .grove-download.* folder
+under HOME. Inspect that invitation's folder after the process has exited.
+Grove never sweeps matching names. After approval the executable and keys
+persist, while job inputs and guests are disposable. See the
+[pairing assumptions](research/runner-pairing.md).
+
+Run the isolated loopback proof from Grove with staged workspace inputs.
+
+```sh
+python3 -B tests/pair.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs" --workspace
+```

@@ -15,7 +15,7 @@ pub fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn start(db: &Connection, name: &str, cert: &[u8]) -> Result<()> {
+pub fn valid_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && name.len() <= 63
@@ -24,6 +24,26 @@ pub fn start(db: &Connection, name: &str, cert: &[u8]) -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
         "invalid worker name"
     );
+    Ok(())
+}
+
+pub fn certificate(db: &Connection, name: &str) -> Result<Vec<u8>> {
+    let (cert, id): (Vec<u8>, String) = db
+        .query_row(
+            "SELECT certificate,fingerprint FROM workers WHERE name=?",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .context("unknown worker")?;
+    ensure!(
+        inputs::digest(&cert) == id,
+        "stored worker certificate changed"
+    );
+    Ok(cert)
+}
+
+pub fn start(db: &Connection, name: &str, cert: &[u8]) -> Result<()> {
+    valid_name(name)?;
     let id = inputs::digest(cert);
     // Invalidate any previous grant before requalification, including
     // when the process exits between the VM receipt and promotion.
@@ -165,9 +185,8 @@ pub fn retire(db: &Connection, name: &str) -> Result<()> {
 }
 
 pub fn list(db: &Connection, build: &str) -> Result<()> {
-    let mut stmt=db.prepare("SELECT name,fingerprint,CASE WHEN retired=1 THEN 'retired' WHEN proof IS NULL THEN 'unqualified'
-        WHEN build!=? THEN 'build-changed' WHEN EXISTS(SELECT 1 FROM attempts WHERE runner=workers.fingerprint AND clean=0)
-        THEN 'unresolved' ELSE 'qualified' END,proof,environment,updated,workspace FROM workers ORDER BY name")?;
+    let mut stmt=db.prepare("SELECT name,fingerprint,CASE WHEN retired=1 THEN 'retired' WHEN EXISTS(SELECT 1 FROM attempts WHERE runner=workers.fingerprint AND clean=0)
+        THEN 'unresolved' WHEN proof IS NULL THEN 'unqualified' WHEN build!=? THEN 'build-changed' ELSE 'qualified' END,proof,environment,updated,workspace FROM workers ORDER BY name")?;
     let mut rows = stmt.query([build])?;
     while let Some(row) = rows.next()? {
         println!(

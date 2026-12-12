@@ -22,8 +22,15 @@ pub struct Identity {
 impl Identity {
     pub fn load(db: &rusqlite::Connection) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS link_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), certificate BLOB NOT NULL, secret BLOB NOT NULL)")?;
+        if let Some(identity) = Self::existing(db)? {
+            return Ok(identity);
+        }
+        Self::new()?.persist(db)
+    }
+
+    pub fn existing(db: &rusqlite::Connection) -> Result<Option<Self>> {
         use rusqlite::OptionalExtension;
-        if let Some(identity) = db
+        Ok(db
             .query_row(
                 "SELECT certificate,secret FROM link_identity WHERE singleton=1",
                 [],
@@ -34,25 +41,16 @@ impl Identity {
                     })
                 },
             )
-            .optional()?
-        {
-            return Ok(identity);
-        }
-        let fresh = Self::new()?;
+            .optional()?)
+    }
+
+    pub fn persist(&self, db: &rusqlite::Connection) -> Result<Self> {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS link_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), certificate BLOB NOT NULL, secret BLOB NOT NULL)")?;
         db.execute(
             "INSERT OR IGNORE INTO link_identity VALUES(1,?,?)",
-            rusqlite::params![&fresh.certificate, &fresh.key],
+            rusqlite::params![&self.certificate, &self.key],
         )?;
-        Ok(db.query_row(
-            "SELECT certificate,secret FROM link_identity WHERE singleton=1",
-            [],
-            |row| {
-                Ok(Self {
-                    certificate: row.get(0)?,
-                    key: row.get(1)?,
-                })
-            },
-        )?)
+        Self::existing(db)?.context("missing worker identity")
     }
 
     pub fn new() -> Result<Self> {
@@ -69,6 +67,28 @@ impl Identity {
 
     fn chain(&self) -> Vec<CertificateDer<'static>> {
         vec![self.certificate.clone().into()]
+    }
+
+    pub fn curl_pin(&self) -> Result<String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use rcgen::PublicKeyData;
+        use sha2::{Digest, Sha256};
+        let pair = rcgen::KeyPair::try_from(self.key.as_slice())?;
+        Ok(STANDARD.encode(Sha256::digest(pair.subject_public_key_info())))
+    }
+
+    // Only the signed, public executable can be served over this channel.
+    // The job protocol always requires an exact client certificate.
+    pub fn download(&self, socket: TcpStream) -> Result<Channel> {
+        let mut config = ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(self.chain(), self.private())?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut session =
+            StreamOwned::new(ServerConnection::new(Arc::new(config))?, configure(socket)?);
+        session.conn.complete_io(&mut session.sock)?;
+        Ok(session)
     }
 
     pub fn accept(&self, socket: TcpStream, worker: &[u8]) -> Result<Channel> {
@@ -120,11 +140,22 @@ pub struct Socket {
     tcp: TcpStream,
     end: Instant,
     interruptible: bool,
+    idle: Duration,
+}
+impl std::os::fd::AsRawFd for Socket {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.tcp.as_raw_fd()
+    }
 }
 impl Socket {
     pub fn until(&mut self, deadline: Instant, interruptible: bool) {
+        self.idle = Duration::from_secs(60);
         self.end = deadline;
         self.interruptible = interruptible;
+    }
+    pub fn confirmation(&mut self, deadline: Instant) {
+        self.until(deadline, true);
+        self.idle = Duration::from_secs(600);
     }
     pub fn transfer(&mut self) {
         self.until(Instant::now() + Duration::from_secs(300), true);
@@ -136,7 +167,7 @@ impl Socket {
         &mut self,
         mut action: impl FnMut(&mut TcpStream) -> io::Result<usize>,
     ) -> io::Result<usize> {
-        let idle = Instant::now() + Duration::from_secs(60);
+        let idle = Instant::now() + self.idle;
         loop {
             if self.interruptible && crate::runner::STOP.load(std::sync::atomic::Ordering::Relaxed)
             {
@@ -185,6 +216,7 @@ fn configure(socket: TcpStream) -> Result<Socket> {
         tcp: socket,
         end: Instant::now() + Duration::from_secs(10),
         interruptible: true,
+        idle: Duration::from_secs(60),
     })
 }
 fn verify_peer(state: &rustls::CommonState, expected: &[u8]) -> Result<()> {

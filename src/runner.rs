@@ -159,6 +159,7 @@ pub trait Runner {
 }
 
 pub struct Local<'a> {
+    pub executable: std::path::PathBuf,
     pub root: &'a Path,
     pub inputs: inputs::Store,
     pub id: String,
@@ -194,7 +195,7 @@ impl Runner for Local<'_> {
         let root = self.root;
         let runner = self.id.clone();
         let lease = job.id.to_owned();
-        let result = execute(root, &self.inputs, job, cancel);
+        let result = execute(&self.executable, root, &self.inputs, job, cancel);
         let start = Instant::now();
         let cleanup = recover(root, Some(&lease));
         Receipt {
@@ -208,6 +209,7 @@ impl Runner for Local<'_> {
 }
 
 fn execute(
+    executable: &Path,
     root: &Path,
     inputs: &inputs::Store,
     job: Attempt,
@@ -243,7 +245,7 @@ fn execute(
     }
     prepared?;
     let boot = Instant::now();
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut child = Command::new(executable)
         .current_dir(&dir)
         .arg("__vm")
         .arg(std::process::id().to_string())

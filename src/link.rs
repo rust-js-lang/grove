@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn keys(root: &Path) -> Result<Identity> {
+pub fn keys(root: &Path) -> Result<Identity> {
     use std::os::unix::fs::MetadataExt;
     ensure!(
         root.metadata()?.mode() & 0o077 == 0,
@@ -127,7 +127,16 @@ pub fn listen(
             Err(e) => return Err(e.into()),
         }
     };
-    let mut stream = identity.accept(socket, &pin)?;
+    let stream = identity.accept(socket, &pin)?;
+    assign(root, pin, stream, plan)
+}
+
+pub fn assign(
+    root: &Path,
+    pin: Vec<u8>,
+    mut stream: crate::transport::Channel,
+    plan: Option<&[crate::plan::Node]>,
+) -> Result<Remote> {
     let version: String = wire::receive(&mut stream)?;
     ensure!(
         version == build_digest()?,
@@ -197,20 +206,30 @@ impl Runner for Slot<'_> {
     }
 }
 
-pub fn worker(root: &Path, address: SocketAddr, path: &Path) -> Result<()> {
-    let peer = peer(path)?;
+pub fn worker(root: &Path, address: SocketAddr, peer: Vec<u8>) -> Result<()> {
     let identity = keys(root)?;
+    crate::pair::check_controller(&Connection::open(root.join("keys.db"))?, &peer)?;
     ensure!(
         identity.certificate != peer,
         "controller needs a separate identity"
     );
-    use std::io::Read;
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .context("connect to coordinator")?;
 
-    let mut stream = identity.connect(socket, &peer)?;
+    let stream = identity.connect(socket, &peer)?;
+    serve(root, identity, peer, stream, std::env::current_exe()?)
+}
+
+pub fn serve(
+    root: &Path,
+    identity: Identity,
+    peer: Vec<u8>,
+    mut stream: crate::transport::WorkerChannel,
+    executable: std::path::PathBuf,
+) -> Result<()> {
+    use std::io::Read;
     stream.sock.transfer();
-    wire::send(&mut stream, &build_digest()?)?;
+    wire::send(&mut stream, &inputs::digest(&std::fs::read(&executable)?))?;
     let tools: Option<(bool, bool, bool)> = wire::receive(&mut stream)?;
     let mut files = std::collections::BTreeMap::new();
     let mut budget = 1024usize * 1024 * 1024;
@@ -233,6 +252,7 @@ pub fn worker(root: &Path, address: SocketAddr, path: &Path) -> Result<()> {
     }
     let slot = Slot {
         local: runner::Local {
+            executable,
             root,
             id: inputs::digest(&identity.certificate),
             inputs: inputs::Store::Memory(files),
@@ -254,6 +274,7 @@ mod tests {
         let slot = Slot {
             owner: "controller".into(),
             local: runner::Local {
+                executable: std::env::current_exe()?,
                 root,
                 id: "worker".into(),
                 inputs: inputs::Store::Memory(Default::default()),

@@ -19,10 +19,17 @@ pub fn send(stream: &mut impl Write, frame: &impl Serialize) -> Result<()> {
 }
 
 pub fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> Result<T> {
+    receive_bounded(stream, CONTROL_LIMIT)
+}
+
+pub fn receive_bounded<T: DeserializeOwned>(stream: &mut impl Read, limit: usize) -> Result<T> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size) as usize;
-    ensure!(size > 0 && size <= CONTROL_LIMIT, "invalid frame size");
+    ensure!(
+        size > 0 && size <= limit.min(CONTROL_LIMIT),
+        "invalid frame size"
+    );
     let mut data = vec![0; size];
     stream.read_exact(&mut data)?;
     Ok(serde_json::from_slice(&data)?)
