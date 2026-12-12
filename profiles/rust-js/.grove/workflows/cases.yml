@@ -11,11 +11,24 @@ jobs:
           test -s /grove/cases
           cp /grove/cases /grove/expected
           status=0
-          bun test ./test/corpus.test.ts -t '\.rs$' >/grove/results 2>&1 || status=$?
+          bun test ./test/corpus.test.ts -t '^[A-Za-z0-9_][A-Za-z0-9_.-]*[.]rs$' >/grove/results 2>&1 || status=$?
           cat /grove/results
           test "$status" = 0
-          grep -Eq '^ +0 fail$' /grove/results
-          awk '/^\(pass\) / && $2 ~ /[.]rs$/ {print $2}' /grove/results > /grove/passed
+          awk '
+            NR == FNR { selected[$0] = 1; next }
+            { sub(/^[ \t]+/, "") }
+            /^Verified .*corpus cases/ || /^\((fail|error)\)/ { exit 1 }
+            /^([0-9]+) fail$/ {
+              if ($1 != "0" || summaries++) exit 1
+            }
+            /^\((pass|skip|todo)\) / {
+              title = substr($0, 8)
+              sub(/ \[[0-9]+([.][0-9]+)?(ms|s)\]$/, "", title)
+              if ($1 == "(pass)") print title
+              else if (title in selected) exit 1
+            }
+            END { if (summaries != 1) exit 1 }
+          ' /grove/expected /grove/results > /grove/passed
           LC_ALL=C sort /grove/passed > /grove/actual
           cmp /grove/expected /grove/actual
           echo "Verified $(wc -l < /grove/actual) corpus cases"

@@ -89,24 +89,59 @@ fn validate(name: &str) -> Result<()> {
     Ok(())
 }
 
+// Bun may append one duration. Everything else belongs to the title.
+fn title(line: &str) -> &str {
+    if let Some((name, time)) = line.rsplit_once(" [")
+        && let Some(value) = time.strip_suffix("ms]").or_else(|| time.strip_suffix("s]"))
+        && value.matches('.').count() <= 1
+        && value
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return name;
+    }
+    line
+}
+
 // Verify the transcript again at the coordinator so a success status
 // cannot replace case membership evidence, including on a named worker.
 pub fn verify(expected: &[String], log: &str) -> Result<()> {
     let mut names = Vec::new();
-    for line in log.lines().filter_map(|s| s.strip_prefix("(pass) ")) {
-        let name = line.split_whitespace().next().context("empty case name")?;
-        validate(name)?;
-        names.push(name);
+    let summary = format!("Verified {} corpus cases", expected.len());
+    let mut verified = false;
+    let mut zero_fail = false;
+    for line in log.lines().map(str::trim_start) {
+        if let Some(pass) = line.strip_prefix("(pass) ") {
+            let name = title(pass);
+            validate(name)?;
+            names.push(name);
+        } else if let Some(skip) = line
+            .strip_prefix("(skip) ")
+            .or_else(|| line.strip_prefix("(todo) "))
+        {
+            ensure!(
+                expected
+                    .binary_search_by(|n| n.as_str().cmp(title(skip)))
+                    .is_err(),
+                "skipped planned case {skip}"
+            );
+        } else if line.starts_with("(fail)") || line.starts_with("(error)") {
+            anyhow::bail!("failure in corpus receipt");
+        } else if line.starts_with("Verified ") && line.contains("corpus cases") {
+            ensure!(!verified && line == summary, "conflicting corpus summary");
+            verified = true;
+        } else if let Some(count) = line.strip_suffix(" fail")
+            && count.bytes().all(|b| b.is_ascii_digit())
+        {
+            ensure!(!zero_fail && count == "0", "conflicting failure count");
+            zero_fail = true;
+        }
     }
+    ensure!(verified && zero_fail, "missing corpus summary");
     names.sort_unstable();
     ensure!(
         names == expected,
         "corpus receipt differs from planned cases"
-    );
-    let summary = format!("Verified {} corpus cases", expected.len());
-    ensure!(
-        log.lines().any(|s| s.trim() == summary),
-        "missing corpus summary"
     );
     Ok(())
 }
@@ -141,17 +176,15 @@ mod tests {
     #[test]
     fn membership_is_exact_even_when_the_worker_reports_success() {
         let expected = ["a.rs".to_owned(), "b.rs".to_owned()];
-        let complete = "(pass) b.rs [20ms]\n(pass) a.rs\nVerified 2 corpus cases\n";
-        verify(&expected, complete).unwrap();
-        for incomplete in [
-            complete.replace("b.rs", "a.rs"),
-            complete.replace("b.rs", "x.rs"),
-            complete.replace("(pass) b", "(skip) b"),
-            complete.replace("Verified 2", "Verified 1"),
-            format!("{complete}(pass) c.rs\n"),
-        ] {
-            assert!(verify(&expected, &incomplete).is_err());
+        let fixtures: Vec<(bool, String)> =
+            serde_json::from_str(include_str!("../tests/corpus-receipts.json")).unwrap();
+        for (valid, output) in fixtures {
+            let log = format!("{output}\nVerified 2 corpus cases\n");
+            assert_eq!(verify(&expected, &log).is_ok(), valid, "{log}");
         }
+        let passes = "(pass) a.rs\n(pass) b.rs\n 0 fail\n";
+        assert!(verify(&expected, passes).is_err());
+        assert!(verify(&expected, &format!("{passes}Verified 3 corpus cases")).is_err());
     }
 
     #[test]

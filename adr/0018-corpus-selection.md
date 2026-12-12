@@ -21,6 +21,10 @@ the same Git archive the guest will receive. Require unique regular files
 and reject missing inputs before dispatch. Include the sorted membership
 in the manifest. Give the list to the repository's own harness, check the
 exit code and compare sorted passing filenames with the planned list.
+Both guest and coordinator match the whole title, allowing one optional
+numeric Bun duration in milliseconds or seconds. Require a single zero
+failure count and reject contradictory skips, failures or extra verification
+summaries. The coordinator checks the guest's count against the plan.
 
 ## Consequences
 

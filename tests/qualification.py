@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from benchmark import cases
+from cases import passed_names
 from m1 import BINARY
 
 
@@ -187,7 +188,7 @@ def check(root, repo, inputs, full, workspace):
                 report = connect("run", "rust-js-cases", "--shard", "2/1024", *named[2:])
                 expected = json.loads(cli("plan", "rust-js-cases", "--shard", "2/1024"))[0]["cases"]
                 assert f"Verified {len(expected)} corpus cases" in report
-                assert all("(pass) " + name in report for name in expected)
+                assert passed_names(report) == expected
                 clean()
                 print("Verified named corpus shard", expected, flush=True)
             assert "another certificate" in cli(*qualify[:-1], other.with_suffix(".der"), ok=False)

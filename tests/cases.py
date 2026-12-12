@@ -12,20 +12,20 @@ from m1 import Mac
 PROFILE = "rust-js-cases"
 
 
+def passed_names(report):
+    titles = re.findall(r"^\(pass\) (.*)$", report, re.M)
+    return sorted(re.sub(r" \[[0-9]+(?:[.][0-9]+)?(?:ms|s)\]$", "", t) for t in titles)
+
+
 def receipts(root):
     plan = Path(__file__).resolve().parents[1] / "profiles/rust-js/.grove/workflows/cases.yml"
     body = plan.read_text().split("      - run: |\n")[1].replace("/grove/", str(root) + "/")
     (root / "cases").write_text("a.rs\nb.rs\n")
-    for output, code, success in [
-            ("(pass) a.rs\n(pass) b.rs", 0, True),
-            ("(pass) b.rs [1ms]\n(pass) a.rs", 0, True),
-            ("(pass) a.rs", 0, False),
-            ("(pass) a.rs\n(skip) b.rs", 0, False),
-            ("(pass) a.rs\n(pass) b.rs\n(pass) b.rs", 0, False),
-            ("(pass) a.rs\n(pass) c.rs", 0, False),
-            ("(pass) a.rs\n(pass) b.rs\n(pass) c.rs", 0, False),
-            ("(pass) a.rs\n(pass) b.rs", 1, False)]:
-        (root / "fixture").write_text(output + "\n 0 fail\n")
+    fixtures = json.loads(Path(__file__).with_name("corpus-receipts.json").read_text())
+    checks = [(success, output, 0) for success, output in fixtures]
+    checks.append((False, fixtures[0][1], 1))
+    for success, output, code in checks:
+        (root / "fixture").write_text(output + "\n")
         script = f'bun() {{ cat fixture; return {code}; }}\n' + body
         result = subprocess.run(["/bin/sh", "-eu", "-c", script], cwd=root, capture_output=True)
         assert (result.returncode == 0) == success, (output, result)
@@ -45,6 +45,9 @@ def proof(root, repo, inputs, selected):
     def plan(*args):
         nodes = json.loads(mac.cli("plan", PROFILE, *args))
         assert len(nodes) == 1 and nodes[0]["javascript"] and nodes[0]["rust"]
+        commands = "\n".join(step["run"] for step in nodes[0]["commands"])
+        assert commands.index("cargo build --frozen") < commands.index("RUST_JS_CASES=1/1=/grove/cases")
+        assert "bun test ./test/corpus.test.ts" in commands
         return nodes[0]["cases"]
 
     assert plan("--shard", "1/1") == current
@@ -64,8 +67,7 @@ def proof(root, repo, inputs, selected):
     report = mac.verify("passed")
     assert f"Verified guest revision {before[0]}" in report
     assert f"Verified {len(names)} corpus cases" in report
-    observed = sorted(re.findall(r"^\(pass\) ([A-Za-z0-9_.-]+[.]rs)(?: |$)", report, re.M))
-    assert observed == names
+    assert passed_names(report) == names
     manifest = json.loads(mac.row("select plan from manifests")[0])
     assert manifest[0][0]["cases"] == names
     print("Matched guest evidence and manifest for", names, flush=True)
