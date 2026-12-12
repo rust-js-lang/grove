@@ -7,7 +7,7 @@ explain how it evolved. Update this file when the design changes.
 and a local Git experiment. No runner, scheduler or VM backend has been deployed.
 
 Grove should shorten the time from editing Rust.js to finding a wrong answer.
-A developer can land a change from the MacBook, close the lid and return to
+With an always-on coordinator, a developer can land a change from the MacBook, close the lid and return to
 a reproducible verdict from the minis. Rust.js keeps its own Git history.
 GitHub receives approved snapshots after verification. A developer should
 be able to try Grove on an existing GitHub project without rewriting its CI
@@ -15,6 +15,7 @@ or changing where they push.
 
 ## Contents
 
+- [One Mac first](#one-mac-first)
 - [System architecture](#system-architecture) and [placement](#placement)
 - [Development loop](#the-development-loop)
 - [Runner enrollment](#runner-enrollment)
@@ -25,6 +26,47 @@ or changing where they push.
 - [Migration from GitHub Actions](#migration-from-github-actions)
 - [GitHub publication](#github-publication)
 - [Delivery order](#delivery-order)
+
+## One Mac first
+
+[ADR 0008](adr/0008-single-mac-first.md) makes one supported Mac a complete
+deployment. These commands describe the intended experience.
+
+1. **Start locally.** Run `grove dev` in a trusted project. Start or reconnect
+   to a persistent local coordinator and register one local runner automatically.
+   Bind to loopback by default. Show any required OS consent, image download
+   and tool preparation separately. No SSH setup, other machine, public
+   repository, Git remote change or external cache is required.
+2. **Run a check.** Use `grove run check` for a supported workflow named
+   check. Snapshot the selected commit without modifying the working tree.
+   Run eligible jobs sequentially when only one slot is available. Explain
+   missing capabilities instead of silently changing the target platform.
+   Keep history across restarts. Local jobs follow the same lease, isolation,
+   result and cleanup rules as remote jobs.
+3. **Add capacity.** Use [runner enrollment](#runner-enrollment). The first
+   join offers to enable a reachable, authenticated private endpoint. Show
+   the address and request any required firewall consent. Keep administration
+   local by default. Verify the new Mac before scheduling work there. No
+   inventory edits, workflow changes, data migration or coordinator move.
+4. **Return to one Mac.** Drain or disconnect the additional runner. Retry
+   expired work on a qualified runner in a fresh guest. Keep completed
+   results. Report any jobs that require a capability no remaining Mac has.
+
+Adding a runner does not make the coordinator highly available. When the
+only coordinator sleeps, dispatch pauses. Reconcile attempts on wake.
+For unattended builds with the laptop closed, place the coordinator on an
+always-on mini. The numbered hosts, replication target and publication
+schedule below describe our cluster deployment. A single Mac can verify
+code without a replica. Backups and public publishing are separate choices.
+
+### Acceptance test
+
+Run a pinned Rust.js case twice with caches disabled and no network after
+staging required inputs. Restart Grove and confirm one runner identity,
+preserved results and clean guests. Join another Mac, run two independent
+eligible jobs concurrently, then remove that Mac and repeat locally. Compare
+case membership and verdicts throughout. Verify the checkout, remote URLs
+and workflow files never changed. Measure hands-on time for the second join.
 
 ## System architecture
 
@@ -127,7 +169,7 @@ scheduling decisions. Runners never open the database remotely.
 ## Runner enrollment
 
 [GitHub Actions is the usability baseline](docs/research/runner-onboarding.md).
-Support two entry points for the first milestone.
+Support two entry points when adding a second or subsequent Mac.
 
 - **Fresh Mac.** On the controller, choose Add runner (CLI equivalent
   `grove runner add`). Paste the generated installer command into Terminal
@@ -144,7 +186,7 @@ Mac cannot satisfy this check.
 
 ### Starting conditions
 
-The coordinator on 04 holds a trusted Rust.js snapshot, a signed runner
+The active coordinator holds a trusted Rust.js snapshot, a signed runner
 release and a prepared dependency bundle for the target Mac. The MacBook
 has a Grove administrator identity. The mini has completed macOS setup
 and has either local Terminal access or trusted SSH access. Report any required macOS consent or
@@ -186,8 +228,8 @@ independently.
    environment digest on the coordinator. Each future job prepares its
    declared tools afresh.
 6. **Report.** Print the machine name, eligible work, proof ID, timing and
-   any remaining action. The coordinator owns progress if the MacBook
-   disconnects after enrollment. Repeating join resumes the same identity.
+   any remaining action. A separate coordinator can continue if the
+   administering MacBook disconnects after enrollment. Repeating join resumes the same identity.
 
 ### Recovery and lifecycle
 
@@ -197,13 +239,13 @@ independently.
 | Same name with a different key | Stop and require explicit replacement. Never transfer trust by name. |
 | Worker cannot reach 04 after launch | Show the failed endpoint, service log and next diagnostic in `grove doctor`. Check macOS Local Network permission. |
 | Toolchain or runner version changes | Invalidate affected capabilities and qualify again before dispatch. |
-| MacBook on battery or asleep | Stop taking new work. Expired jobs return to the queue. |
+| Optional laptop runner on battery or asleep | Stop taking new work. Expired jobs return to the queue. |
 | Retiring a mini | Drain work, revoke credentials, reject late receipts and remove only Grove-owned installation files when requested. |
 
 ### Runner acceptance tests
 
 - Start on a clean SSH-ready mini with no fleet tools, manual inventory,
-  developer accounts or public network. After staging prerequisites on 04,
+  developer accounts or public network. After staging prerequisites on the coordinator,
   one join command produces a valid result on that exact machine.
 - Repeat with Remote Login disabled using the local command. Reject an
   expired request, a mismatched code and reuse of an approved request.
@@ -213,7 +255,7 @@ independently.
   heartbeat. None can create an eligible runner or a false pass.
 - Remove the browser bundle. Corpus work stays available and browser jobs
   wait. Restore the bundle and qualify browser work separately.
-- Disconnect the MacBook after enrollment. Verify completion on 04.
+- With 04 coordinating, disconnect the MacBook and verify completion on 04.
 - Record time to first verified case, manual interventions, transferred bytes
   and disk consumed for fresh and repeat joins. Check that no project
   toolchain, checkout or mutable job state survived qualification.
@@ -442,7 +484,7 @@ For a Rust.js corpus check the workflow pins the Git tree, OS image and
 toolchain bundle by digest. Resolve Rust components and targets from
 `rust-toolchain.toml`, package contents from lockfiles and the Bun version
 from project policy. Supply the actual inputs from authoritative sources
-on 04 so an empty runner works with the internet disconnected. A missing
+on the coordinator so an empty runner works with the internet disconnected. A missing
 required input is a provisioning failure. A cache miss must never be one.
 
 Inside the guest install tools, build the compiler, run the native and JS
@@ -758,21 +800,23 @@ its own credentials, history baseline, eligibility policy and approval.
 
 ## Delivery order
 
-1. **Join one clean mini.** Pass the [runner acceptance tests](#runner-acceptance-tests)
+1. **Start on one Mac.** Pass the local portion of the [single-Mac test](#acceptance-test)
+   with a real disposable guest and no other runner.
+2. **Join one clean mini.** Pass the [runner acceptance tests](#runner-acceptance-tests)
    and [cleanup tests](#acceptance-tests-before-adding-cache-support)
    with no cache providers before building fleet-wide scheduling.
-2. **Measure and shadow.** Run the [migration audit](#proposed-operator-experience).
+3. **Measure and shadow.** Run the [migration audit](#proposed-operator-experience).
    Replay the same Rust.js revisions from a read-only
    clone on one, three and nine minis. Measure uncached p50/p95 time to
    first failure and full verdict, queue delay, teardown and missing cases.
    Include a known failing revision, a compiler edit and a small test edit.
-3. **Prove independence.** Run with the laptop asleep and GitHub disconnected,
+4. **Prove independence.** Run with the laptop asleep and GitHub disconnected,
    kill a worker mid-shard, restart the coordinator, restore a backup and
    compare complete receipts against established CI. Block cutover on any
    unexplained discrepancy. Compare with the measurements captured before migration.
-4. **Switch one repository.** Follow the [cutover checklist](#cutover-checklist).
+5. **Switch one repository.** Follow the [cutover checklist](#cutover-checklist).
    Rehearse two weekly cycles against a disposable destination. Review the
    first real batch manually.
-5. **Expand only after measurements.** Add another repository through its own
+6. **Expand only after measurements.** Add another repository through its own
    check policy and storage namespace. Consider custom Git serving only if
    clone or push timings dominate measured developer wait time.

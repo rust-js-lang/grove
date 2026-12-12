@@ -1,15 +1,13 @@
 # Grove
 
-Grove's first job is to shorten the time from editing Rust.js to knowing the
-compiler still generates correct JavaScript. A developer on the MacBook should
-be able to run a focused check, land on main, close the lid, and return to a
-reproducible result from the minis. A GitHub outage should delay publication
-only.
+Grove aims to make Rust.js development fast and reliable on a single Mac.
+One binary runs the coordinator and a local runner. The first milestone is
+a real Rust.js check in a disposable environment with verified cleanup and
+all caches disabled.
 
-Grove is a standalone Rust project. One binary provides the CLI, coordinator
-and runner. The first milestone is adding a mini locally or over SSH
-and seeing that specific mini pass a real Rust.js case, destroy its job
-environment and prove cleanup with all caches disabled.
+[Add another Mac](DESIGN.md#one-mac-first) to run more jobs in parallel
+without changing workflows or Git remotes. For checks that continue when
+your laptop sleeps, run the coordinator on an always-on mini.
 
 **Status** — architecture proposal and an offline Git experiment. No cluster
 services are installed and the current Rust.js workflow is unchanged.
