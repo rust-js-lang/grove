@@ -64,8 +64,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     inputs::install(&root.join("inputs"))?;
-    let proof = runner::execute(
+    let proof = runner::dispatch(
         &root,
+        coordinator::identity(&db)?,
         runner::Attempt {
             id: "qualification",
             source: &[0; 1024],
@@ -75,8 +76,8 @@ fn main() -> Result<()> {
         },
         || false,
     );
-    runner::recover(&root)?;
-    let out = proof?;
+    proof.cleanup?;
+    let out = proof.result?;
     println!(
         "{}{} prepare={}ms execute={}ms cleanup=verified",
         out.log, out.status, out.prepare_ms, out.execute_ms

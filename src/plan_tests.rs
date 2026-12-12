@@ -83,7 +83,7 @@ fn cleanup_quarantines_unknown_files() {
     let attempt = root.join("attempt");
     std::fs::create_dir(&attempt).unwrap();
     std::fs::write(attempt.join("foreign"), "preserve").unwrap();
-    assert!(crate::runner::recover(root).is_err());
+    assert!(crate::runner::recover(root, Some("1")).is_err());
     assert!(attempt.join("foreign").exists());
 }
 #[test]

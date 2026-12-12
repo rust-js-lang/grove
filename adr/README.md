@@ -16,6 +16,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0008](0008-single-mac-first.md) | Start on one Mac and add capacity by joining runners | Accepted |
 | [0009](0009-linux-guest.md) | Dispose of Linux ARM64 guests per attempt | Accepted |
 | [0010](0010-local-coordination.md) | Local durable coordination and reusable plans | Accepted |
+| [0011](0011-attempt-receipts.md) | Fence cleanup and results by delivery | Accepted |
 
 ## Recording a decision
 

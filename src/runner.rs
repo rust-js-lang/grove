@@ -52,7 +52,17 @@ pub fn helper(parent: i32) -> Result<()> {
     bail!("guest startup failed ({code})")
 }
 
-pub fn recover(root: &Path) -> Result<()> {
+fn present(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// The coordinator supplies the only outstanding lease under the slot lock.
+// No journal is normal before reservation or after an interrupted commit.
+pub fn recover(root: &Path, expected: Option<&str>) -> Result<()> {
     let until = Instant::now() + Duration::from_secs(5);
     let _owner = loop {
         match lock(&root.join("guest.lock")) {
@@ -62,11 +72,25 @@ pub fn recover(root: &Path) -> Result<()> {
         }
     };
     let dir = root.join("attempt");
-    if dir.try_exists()? {
-        let marker = root.join("lease");
+    let marker = root.join("lease");
+    let recorded = present(&marker)?;
+    if recorded {
         ensure!(
-            marker.is_file() && dir.symlink_metadata()?.is_dir(),
+            marker.symlink_metadata()?.is_file(),
+            "quarantined: invalid journal"
+        );
+        let lease = fs::read_to_string(&marker)?;
+        ensure!(
+            (expected.is_none() && lease == "qualification")
+                || Some(lease.as_str()) == expected
+                || (lease.is_empty() && !present(&dir)?),
             "quarantined: unknown attempt owner"
+        );
+    }
+    if present(&dir)? {
+        ensure!(
+            recorded && dir.symlink_metadata()?.is_dir(),
+            "quarantined: unknown attempt directory"
         );
         for file in fs::read_dir(&dir)? {
             let file = file?;
@@ -76,11 +100,19 @@ pub fn recover(root: &Path) -> Result<()> {
                 "quarantined: unexpected file"
             );
         }
-        fs::remove_dir_all(&dir)?;
+        // Never recursively delete files outside the inventory.
+        for name in ["Image", "ramdisk"] {
+            let file = dir.join(name);
+            if present(&file)? {
+                fs::remove_file(file)?;
+            }
+        }
+        fs::remove_dir(&dir)?;
     }
-    ensure!(!dir.try_exists()?, "attempt still present");
-    if root.join("lease").try_exists()? {
-        fs::remove_file(root.join("lease"))?;
+    ensure!(!present(&dir)?, "attempt still present");
+    if recorded {
+        fs::remove_file(&marker)?;
+        ensure!(!present(&marker)?, "journal still present");
     }
     Ok(())
 }
@@ -100,7 +132,29 @@ pub struct Outcome {
     pub execute_ms: u128,
 }
 
-pub fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outcome> {
+pub struct Receipt {
+    pub runner: String,
+    pub lease: String,
+    pub result: Result<Outcome>,
+    pub cleanup: Result<()>,
+    pub cleanup_ms: i64,
+}
+
+pub fn dispatch(root: &Path, runner: String, job: Attempt, cancel: impl Fn() -> bool) -> Receipt {
+    let lease = job.id.to_owned();
+    let result = execute(root, job, cancel);
+    let start = Instant::now();
+    let cleanup = recover(root, Some(&lease));
+    Receipt {
+        runner,
+        lease,
+        result,
+        cleanup,
+        cleanup_ms: start.elapsed().as_millis() as i64,
+    }
+}
+
+fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outcome> {
     let start = Instant::now();
     let dir = root.join("attempt");
     let mut journal = File::create_new(root.join("lease"))?;
@@ -177,4 +231,27 @@ pub fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<O
         prepare_ms,
         execute_ms: boot.elapsed().as_millis(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_reclaim_matching_partial_attempt() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("attempt");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Image"), "partial").unwrap();
+        fs::write(root.join("lease"), "42").unwrap();
+        for id in [None, Some("43")] {
+            assert!(recover(root, id).is_err());
+            assert!(dir.join("Image").exists());
+        }
+        recover(root, Some("42")).unwrap();
+        recover(root, None).unwrap();
+        assert!(!dir.exists() && !root.join("lease").exists());
+        std::os::unix::fs::symlink("missing", &dir).unwrap();
+        assert!(recover(root, None).is_err());
+    }
 }

@@ -27,7 +27,7 @@ Local jobs target [linux, arm64]. The planner accepts repository-local calls,
 composite steps, scalar inputs, named outputs, direct dependencies, shell
 steps and a pinned Bun recipe. Definitions run manually. Job timeout defaults
 to 120 seconds. Each retry requires a new run. Results and teardown state
-are stored in SQLite. `grove status ID` inspects a run and `grove cancel ID`
+are stored in SQLite with the [expanded plan and lease receipts](adr/0011-attempt-receipts.md). `grove status ID` inspects a run and `grove cancel ID`
 requests cancellation. The sections below include future capabilities such
 as other toolchains, remote runners, scheduling, automatic triggers, GitHub
 translation and publication. The macOS/Rust examples describe those targets.
