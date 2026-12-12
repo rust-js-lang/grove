@@ -41,7 +41,8 @@ impl Selection {
             let entry = entry?;
             let path = entry.path()?;
             if path.parent() != Some(std::path::Path::new("test/corpus"))
-                || path.extension().is_none_or(|s| s != "rs")
+                // Rust.js uses endsWith(".rs"), including the invalid dotfile ".rs".
+                || path.file_name().is_none_or(|s| !s.as_encoded_bytes().ends_with(b".rs"))
             {
                 continue;
             }
@@ -182,6 +183,34 @@ pub fn verify(expected: &[String], log: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_suffix_matches_cannot_disappear_from_a_mixed_archive() -> Result<()> {
+        let mut selection = Selection::default();
+        selection.shard("1/1")?;
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+        for (name, kind) in [
+            (b"invalid-\xff.rs".as_slice(), tar::EntryType::Regular),
+            (b".rs", tar::EntryType::Regular),
+            (b".hidden.rs", tar::EntryType::Regular),
+            (b"other.rs", tar::EntryType::Symlink),
+            (b"nested.rs/", tar::EntryType::Directory),
+        ] {
+            let mut tar = tar::Builder::new(Vec::new());
+            for (file, ty) in [(b"a.rs".as_slice(), tar::EntryType::Regular), (name, kind)] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(0);
+                header.set_entry_type(ty);
+                tar.append_data(
+                    &mut header,
+                    Path::new("test/corpus").join(OsStr::from_bytes(file)),
+                    std::io::empty(),
+                )?;
+            }
+            assert!(selection.resolve(&tar.into_inner()?).is_err(), "{name:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn controls_require_the_exact_unfiltered_file_receipt() -> Result<()> {
         use crate::{plan::Node, script};

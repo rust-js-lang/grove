@@ -219,6 +219,13 @@ fn cli() -> Result<()> {
                 graph[0].cases = cases.resolve(&src.tar)?;
                 if controls {
                     graph[0].controls = cases::controls();
+                    let mode = if all_cases { "all" } else { "assigned" };
+                    graph[0]
+                        .commands
+                        .last_mut()
+                        .context("missing corpus command")?
+                        .env
+                        .insert("GROVE_CORPUS_MODE".into(), plan::Arg::Literal(mode.into()));
                     let mut suite = test_files::Selection::default();
                     suite.add("corpus.test.ts")?;
                     graph[0].test_files = suite.resolve(&src.tar)?;

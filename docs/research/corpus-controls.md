@@ -8,8 +8,10 @@ and target semantics. The existing Grove basename filter drops all 14.
 
 In test/support.ts the equals form of RUST_JS_CASES uses a preassigned
 list, validates the names and keeps firstPart active for ordinal 1.
-Using 1/1 with a list always exercises controls if Bun runs without a
-filter. Multiple independently requested shards with controls therefore
+Using 1/1 with a list exercises controls if Bun runs without a
+filter. With no setting Rust.js uses the full 1/1 by default. Match
+its raw filename suffix before validation so even a file named .rs
+triggers rejection. Multiple independently requested shards with controls therefore
 repeat those controls. Their counts must stay separate from case counts.
 
 The Rust.js test driver and Forge also schedule other suites. This work

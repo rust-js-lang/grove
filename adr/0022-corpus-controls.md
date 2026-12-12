@@ -19,8 +19,9 @@ the coordinator would expand the trusted code surface.
 ## Decision
 
 Keep a reviewed list of control titles in Grove. Use the same archived
-case selection for targeted and complete runs. With --all or
---with-controls, use the assigned list without a Bun filter. Stream the
+case selection for targeted and complete runs. Use `--all` to unset
+RUST_JS_CASES for independent discovery by Rust.js. Use `--with-controls`
+to run the assigned list. Neither uses a Bun filter. Stream the
 single test file to the bounded console. Preserve the exact file heading,
 positive total, zero failure and successful exit requirements. Compare
 all passing titles against the manifest, consuming each case and control

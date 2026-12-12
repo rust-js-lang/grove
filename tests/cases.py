@@ -33,6 +33,31 @@ def receipts(root):
     print("Verified exact per-case receipt checks", flush=True)
 
 
+def invalid_dotfile(mac, root, revision):
+    original = mac.repo
+    clone = root / "dotfile"
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--shared",
+                    "--no-checkout", "-q", original, clone], check=True)
+    mac.repo = clone
+    try:
+        mac.git("read-tree", revision)
+        path = clone / "test/corpus/.rs"
+        path.parent.mkdir(parents=True)
+        path.write_text("//@ unknown\n")
+        mac.git("add", "-f", "test/corpus/.rs")
+        mac.git("-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                "commit", "-qm", "invalid corpus basename")
+        for command in ("plan", "run"):
+            assert "invalid Rust.js case" in mac.cli(command, PROFILE, "--all", ok=False)
+        for table in ("runs", "attempts", "manifests"):
+            assert mac.row("select count(*) from " + table) == (0,)
+        mac.clean()
+        print("Verified mixed .rs dotfile refused before dispatch", flush=True)
+    finally:
+        mac.repo = original
+
+
 def changed_control(mac, root, revision):
     # Preserve a genuine zero exit and count while substituting one control.
     # Only the coordinator's independent list can catch this.
@@ -71,9 +96,9 @@ def proof(root, repo, inputs, selected, revision=None):
     mac.cli("stage", PROFILE, *pinned)
     mac.clean()
     assert "named workers require" in mac.cli("run", "cases", "--runner", "worker", "127.0.0.1:0", ok=False)
-    current = sorted(p[12:] for p in mac.git("--no-replace-objects", "ls-tree", "-r", "--name-only", revision,
-                                            "--", "test/corpus").decode().splitlines()
-                     if re.fullmatch(r"test/corpus/[^/]+[.]rs", p))
+    entries = mac.git("--no-replace-objects", "ls-tree", "-z", "--name-only",
+                      revision + ":test/corpus").split(b"\0")
+    current = sorted(name.decode() for name in entries if name.endswith(b".rs"))
 
     source = mac.git("--no-replace-objects", "show", revision + ":test/corpus.test.ts").decode()
     controls = re.findall(r'firstPart\)?\("([^"]+)"', source)
@@ -86,6 +111,10 @@ def proof(root, repo, inputs, selected, revision=None):
         assert commands.index("cargo build --frozen") < commands.index("RUST_JS_CASES=1/1=/grove/cases")
         assert "bun test" in commands and "./test/corpus.test.ts" in commands
         if "--all" in args or "--with-controls" in args:
+            mode = "all" if "--all" in args else "assigned"
+            final = nodes[0]["commands"][-1]
+            assert final["env"]["GROVE_CORPUS_MODE"] == {"Literal": mode}
+            assert "all) unset RUST_JS_CASES" in final["run"]
             assert nodes[0]["controls"] == controls
             assert nodes[0]["test_files"] == ["test/corpus.test.ts"]
             assert " -t " not in nodes[0]["commands"][-1]["run"]
@@ -114,6 +143,7 @@ def proof(root, repo, inputs, selected, revision=None):
         assert mac.row("select count(*) from runs") == (0,)
         mac.clean()
     print("Verified", len(current), "committed names and seven disjoint selections", flush=True)
+    invalid_dotfile(mac, root, revision)
     names = plan(*selected)
     mac.cli("run", PROFILE, *pinned, *selected, timeout=3750)
     report = mac.verify("passed")
