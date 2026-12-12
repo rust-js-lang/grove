@@ -4,6 +4,14 @@ use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{collections::BTreeSet, path::Path, sync::atomic::Ordering, time::Duration};
 
+// Durable run state must survive a detached terminal or a short-lived
+// reader such as head. The CLI can replay every committed job with status.
+macro_rules! report {
+    ($($arg:tt)*) => {{
+        crate::report::line(format!($($arg)*));
+    }}
+}
+
 pub fn open(root: &Path) -> Result<Connection> {
     let c = Connection::open(root.join("history.db"))?;
     c.busy_timeout(Duration::from_secs(5))?;
@@ -145,18 +153,22 @@ pub fn run(
     )?;
     tx.execute("INSERT INTO manifests VALUES(?,?)", params![run, manifest])?;
     tx.commit()?;
-    println!("#{run} revision={} plan={fingerprint}", src.revision);
+    report!("#{run} revision={} plan={fingerprint}", src.revision);
     let outcome = schedule(workers, c, run, src, plan, bundles);
     let state = match &outcome {
         Ok(s) => *s,
         Err(_) => "quarantined",
     };
-    let state: String = c.query_row(
-        "UPDATE runs SET state=CASE WHEN cancel=1 AND ?1!='quarantined' THEN 'cancelled' ELSE ?1 END
+    // Acquire the writer first. A signal can arrive while the last
+    // receipts or the final state transition are waiting on SQLite.
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    let state: String = tx.query_row(
+        "UPDATE runs SET state=CASE WHEN (cancel=1 OR ?3) AND ?1!='quarantined' THEN 'cancelled' ELSE ?1 END
          WHERE id=?2 AND state='running' RETURNING state",
-        params![state, run], |row| row.get(0),
+        params![state, run,runner::STOP.load(Ordering::Relaxed)], |row| row.get(0),
     )?;
-    println!("#{run} {state}");
+    tx.commit()?;
+    report!("#{run} {state}");
     outcome?;
     ensure!(state == "passed", "run #{run} {state}");
     Ok(run)
@@ -182,7 +194,7 @@ fn schedule(
         }
         if node.needs.iter().any(|n| failed.contains(n)) {
             failed.insert(node.id.clone());
-            println!("{} skipped", node.id);
+            report!("{} skipped", node.id);
             continue;
         }
         if node.barrier() {
@@ -207,7 +219,7 @@ fn schedule(
             params![run, node.id, worker],
             |r| r.get::<_, i64>(0),
         )?;
-        println!("{} running lease={lease}", node.id);
+        report!("{} running lease={lease}", node.id);
         // Provisional logs must never wait for a SQLite writer while
         // the VM is live. Restore normal retries for durable receipts.
         c.busy_timeout(Duration::ZERO)?;
@@ -219,7 +231,7 @@ fn schedule(
                         "UPDATE attempts SET log=? WHERE id=? AND runner=? AND state='running'",
                         params![log, lease, worker],
                     ) {
-                        eprintln!("could not record progress for {lease}: {err}");
+                        report!("could not record progress for {lease}: {err}");
                     }
                 },
                 source: &src.tar,
@@ -295,9 +307,14 @@ fn record(
     }
     ensure!(c.execute("UPDATE attempts SET state=?,clean=1,log=?,prepare_ms=?,execute_ms=?,cleanup_ms=? WHERE id=? AND run=? AND runner=? AND state='running'",
             params![out.status,out.log,out.prepare_ms as i64,out.execute_ms as i64,clean,lease,run,receipt.runner])?==1,"stale lease");
-    println!(
+    report!(
         "{}\n{} {} prepare={}ms execute={}ms cleanup={}ms cleanup=verified",
-        out.log, node.id, out.status, out.prepare_ms, out.execute_ms, clean
+        out.log,
+        node.id,
+        out.status,
+        out.prepare_ms,
+        out.execute_ms,
+        clean
     );
     Ok(out.status)
 }
@@ -367,7 +384,7 @@ fn independent(
         let receipts = thread::scope(|scope| {
             let mut handles = Vec::new();
             for (job, log) in jobs.iter().zip(&logs) {
-                println!(
+                report!(
                     "{} running lease={} runner={}",
                     job.node.id,
                     job.lease,
@@ -413,7 +430,7 @@ fn independent(
                     stopped.store(true, Ordering::Relaxed);
                 }
                 for (job, log) in jobs.iter().zip(&logs) {
-                    let text = log.lock().unwrap().take();
+                    let text = log.lock().ok().and_then(|mut log| log.take());
                     if let Some(text) = text {
                         let _ = c.execute(
                             "UPDATE attempts SET log=? WHERE id=? AND state='running'",
@@ -454,7 +471,7 @@ fn independent(
         if let Some(e) = fault {
             return Err(e);
         }
-        if stopped.load(Ordering::Relaxed) {
+        if stopped.load(Ordering::Relaxed) || cancelled(c, run) {
             return Ok("cancelled");
         }
     }

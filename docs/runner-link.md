@@ -251,7 +251,7 @@ To use the MacBook and a single Mini, run `grove dev` first on the
 controller, then start the following command and connect the named Mini.
 
 ```sh
-grove run rust-js-shards --pool 192.168.1.10:47731 --local mini-01
+grove run rust-js-shards --local --pool 192.168.1.10:47731 mini-01
 ```
 
 Choose two to four slots in total. Each slot owns one job per batch.
@@ -267,6 +267,18 @@ each affected worker in turn with `grove recover --runner NAME IP:PORT`.
 An intermediate recovery can report pending remote teardown even after
 its own worker has cleaned up. Wait for the final verified result.
 Interrupted plans require an explicit rerun.
+
+While waiting for the other connections, a worker allows up to two minutes
+for the first byte of the setup request. Between pooled jobs it allows
+eight minutes for a sibling's upload, execution and result. The ordinary
+transfer timeout starts on the first byte. An idle worker holds its slot
+without running a guest. Ctrl-C stops the wait.
+
+If the controller's output pipe closes or stalls, use `grove status ID`
+to retrieve the recorded results. Console output is best effort. The
+controller keeps at most 16 pending messages, then allows up to one
+second to flush after releasing its slot. A failed read of the cancel
+flag still stops scheduling as a precaution.
 
 To run all four jobs sequentially on this Mac, omit the pool entirely.
 

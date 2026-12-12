@@ -452,7 +452,7 @@ pub fn join(
         offer.name,
         address
     );
-    stream.sock.confirmation(Instant::now() + LIFETIME);
+    stream.sock.standby(Instant::now() + LIFETIME);
     let approved: String = wire::receive_bounded(&mut stream, 128)?;
     ensure!(approved == offer.request, "pairing rejected");
     fs::DirBuilder::new()

@@ -175,9 +175,9 @@ impl Socket {
         self.end = deadline;
         self.interruptible = interruptible;
     }
-    pub fn confirmation(&mut self, deadline: Instant) {
+    pub fn standby(&mut self, deadline: Instant) {
         self.until(deadline, true);
-        self.idle = Duration::from_secs(600);
+        self.idle = deadline.saturating_duration_since(Instant::now());
     }
     pub fn transfer(&mut self) {
         self.until(Instant::now() + Duration::from_secs(300), true);
@@ -326,5 +326,62 @@ mod tests {
         exchange(false, false).unwrap();
         assert!(exchange(true, false).is_err());
         assert!(exchange(false, true).is_err());
+    }
+
+    #[test]
+    fn pool_admits_each_selected_key_only_once() -> Result<()> {
+        let server = Identity::new()?;
+        let first = Identity::new()?;
+        let second = Identity::new()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> Result<()> {
+            let service = scope.spawn(|| -> Result<()> {
+                let allowed = [first.certificate.as_slice(), second.certificate.as_slice()];
+                let (mut channel, index) = server.accept_one_of(listener.accept()?.0, &allowed)?;
+                assert_eq!(index, 1);
+                channel.write_all(b"ok")?;
+                channel.flush()?;
+                assert!(
+                    server
+                        .accept_one_of(listener.accept()?.0, &allowed[..1])
+                        .is_err()
+                );
+                Ok(())
+            });
+            let mut client = second.connect(TcpStream::connect(addr)?, &server.certificate)?;
+            client.read_exact(&mut [0; 2])?;
+            if let Ok(mut duplicate) =
+                second.connect(TcpStream::connect(addr)?, &server.certificate)
+            {
+                assert!(duplicate.read_exact(&mut [0; 1]).is_err());
+            }
+            service.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn pool_wait_ends_at_first_decrypted_byte() -> Result<()> {
+        let server = Identity::new()?;
+        let first = Identity::new()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> Result<()> {
+            let service = scope.spawn(|| -> Result<()> {
+                let mut channel = server.accept(listener.accept()?.0, &first.certificate)?;
+                channel.write_all(&[0])?;
+                channel.flush()?;
+                // Delay the remaining bytes beyond the shortened idle
+                // allowance, but within the new transfer window.
+                std::thread::sleep(Duration::from_millis(1250));
+                channel.write_all(b"\0\0\x04true")?;
+                channel.flush()?;
+                Ok(())
+            });
+            let mut client = first.connect(TcpStream::connect(addr)?, &server.certificate)?;
+            assert!(crate::wire::next::<bool>(&mut client, 1)?);
+            assert_eq!(client.sock.idle, Duration::from_secs(60));
+            service.join().unwrap()
+        })
     }
 }

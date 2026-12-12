@@ -148,9 +148,9 @@ pub fn grant(
         "stale qualification"
     );
     tx.commit()?;
-    println!(
+    crate::report::line(format!(
         "qualified {name} runner={runner} proof=#{run} environment={environment} adapter_drops.rs={digest} cleanup=verified"
-    );
+    ));
     Ok(())
 }
 

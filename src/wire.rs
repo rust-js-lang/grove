@@ -22,6 +22,23 @@ pub fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> Result<T> {
     receive_bounded(stream, CONTROL_LIMIT)
 }
 
+// A healthy idle worker can wait for its siblings. The first decrypted
+// byte switches back to the ordinary bounded transfer window, even for
+// a peer that stalls halfway through the length prefix.
+pub fn next<T: DeserializeOwned>(
+    stream: &mut crate::transport::WorkerChannel,
+    wait_seconds: u64,
+) -> Result<T> {
+    use std::time::{Duration, Instant};
+    stream
+        .sock
+        .standby(Instant::now() + Duration::from_secs(wait_seconds));
+    let mut prefix = [0];
+    stream.read_exact(&mut prefix)?;
+    stream.sock.transfer();
+    receive(&mut prefix.as_slice().chain(stream))
+}
+
 pub fn receive_bounded<T: DeserializeOwned>(stream: &mut impl Read, limit: usize) -> Result<T> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;

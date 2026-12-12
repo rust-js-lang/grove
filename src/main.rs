@@ -9,6 +9,7 @@ mod plan;
 mod provision;
 mod qualification;
 mod remote;
+mod report;
 mod runner;
 mod script;
 mod source;
@@ -28,6 +29,12 @@ fn home() -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    let result = cli();
+    report::finish();
+    result
+}
+
+fn cli() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     let mut command = args.next().unwrap_or_default();
     if command == "__vm" {
@@ -38,7 +45,7 @@ fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-shards --pool IP:PORT [--local] NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -72,14 +79,20 @@ fn main() -> Result<()> {
     let mut named = None;
     let mut invitation = None;
     let mut pool = None;
+    let with_local = command == "run"
+        && arg.as_deref() == Some("rust-js-shards")
+        && args.next_if(|s| s == "--local").is_some();
+    ensure!(
+        !with_local || args.peek().is_some_and(|s| s == "--pool"),
+        "--local requires --pool"
+    );
     let listen = if matches!(command.as_str(), "run" | "recover") {
         match args.next().as_deref() {
             None => None,
             Some("--pool") if command == "run" && arg.as_deref() == Some("rust-js-shards") => {
                 let address = args.next().context("missing pool address")?.parse()?;
-                let local = args.next_if(|s| s == "--local").is_some();
                 let names: Vec<_> = args.by_ref().collect();
-                let count = names.len() + usize::from(local);
+                let count = names.len() + usize::from(with_local);
                 ensure!(
                     (2..=4).contains(&count),
                     "select two to four distinct runners"
@@ -87,7 +100,7 @@ fn main() -> Result<()> {
                 for name in &names {
                     qualification::valid_name(name)?;
                 }
-                pool = Some((address, local, names));
+                pool = Some((address, names));
                 None
             }
             Some("--runner") if qualify.is_none() => {
@@ -156,7 +169,12 @@ fn main() -> Result<()> {
         Ok((src, graph))
     };
     if command == "plan" {
-        println!("{}", serde_json::to_string_pretty(&resolve(None)?.1)?);
+        use std::io::Write;
+        writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            serde_json::to_string_pretty(&resolve(None)?.1)?
+        )?;
         return Ok(());
     }
     let provisioning = matches!(command.as_str(), "dev" | "stage");
@@ -241,7 +259,7 @@ fn main() -> Result<()> {
             None
         };
         let (src, graph) = resolve(Some(&slot))?;
-        if let Some((addr, with_local, names)) = pool {
+        if let Some((addr, names)) = pool {
             ensure!(
                 graph.iter().all(|n| n.bun
                     && !n.rust

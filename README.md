@@ -120,7 +120,7 @@ proofs and `grove status ID` to see the selected revision and receipt.
 
 [Run the four focused files in parallel](docs/runner-link.md#run-the-focused-files-in-parallel)
 with qualified workers. The controller listens on a private IP. Start
-each worker in its own terminal. Add `--local` before the names to include
+each worker in its own terminal. Add `--local` before `--pool` to include
 the controller as a runner.
 
 ```sh

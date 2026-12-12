@@ -2,7 +2,7 @@
 //! connection. The VM owner never performs network I/O in the monitor loop.
 use crate::{
     runner::{Attempt, Bundles, Outcome, Receipt, Runner},
-    wire::{Blob, receive, send},
+    wire::{self, Blob, receive, send},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -257,17 +257,22 @@ impl Runner for Remote {
     }
 }
 
-pub fn serve(stream: &mut crate::transport::WorkerChannel, local: &dyn Runner) -> Result<()> {
-    stream.sock.transfer();
-    let Request::Recover(lease) = receive(stream)? else {
+pub fn serve(
+    stream: &mut crate::transport::WorkerChannel,
+    local: &dyn Runner,
+    pooled: bool,
+) -> Result<()> {
+    // Allow for a sibling transfer (300s), guest (60s), receipt and
+    // final database writes. Waiting never extends an active assignment.
+    let idle = if pooled { 480 } else { 60 };
+    let Request::Recover(lease) = wire::next(stream, idle)? else {
         bail!("missing initial reconciliation")
     };
     local.reconcile(lease.as_deref())?;
     send(stream, &Response::Ready)?;
 
     loop {
-        stream.sock.transfer();
-        let assignment = match receive(stream)? {
+        let assignment = match wire::next(stream, idle)? {
             Request::Work(job) => job,
             Request::Close => return Ok(()),
             _ => bail!("unexpected assignment"),
@@ -443,7 +448,7 @@ mod tests {
             let handle = scope.spawn(|| -> Result<()> {
                 let mut stream =
                     worker.connect(TcpStream::connect(address)?, &controller.certificate)?;
-                serve(&mut stream, &Stub)
+                serve(&mut stream, &Stub, false)
             });
             let stream = controller.accept(listener.accept()?.0, &worker.certificate)?;
             let remote = Remote {
@@ -601,7 +606,7 @@ mod tests {
             let handle = scope.spawn(|| -> Result<()> {
                 let mut peer =
                     worker.connect(TcpStream::connect(address)?, &controller.certificate)?;
-                serve(&mut peer, &Stub)
+                serve(&mut peer, &Stub, false)
             });
             let mut link = controller.accept(listener.accept()?.0, &worker.certificate)?;
             send(&mut link, &Request::Recover(Some("88".into())))?;

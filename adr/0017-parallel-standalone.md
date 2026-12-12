@@ -28,6 +28,10 @@ Never silently substitute a different worker.
 Commit distinct leases together before dispatch. Use [scoped threads and
 one writer](../docs/research/parallel-runners.md). Always drain sibling
 receipts. Cancellation or uncertain cleanup stops subsequent batches.
+A bounded output queue keeps a detached console from delaying receipt
+writes. Check cancellation again after acquiring the final database writer.
+Unverified cleanup takes precedence over cancellation. Idle workers
+wait for a bounded first byte before switching to the transfer deadline.
 Each unresolved lease requires its own owner to reconcile before the run
 can become interrupted.
 

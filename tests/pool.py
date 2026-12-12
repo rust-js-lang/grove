@@ -23,6 +23,7 @@ def check(root, repo, inputs):
     shutil.copy2(BINARY, binary)
     master = "controller"
     names = ["east", "west"]
+    three = [*names, "north"]
     addr = "127.0.0.1:0"
     profile = "rust-js-shards"
     peers = {}
@@ -48,7 +49,7 @@ def check(root, repo, inputs):
     shutil.copy2(binary, mismatch)
     subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
                     "invalid.example.grove-test", mismatch], check=True)
-    for name in [master, *names, "stray"]:
+    for name in [master, *three, "stray"]:
         cert = root / (name + ".der")
         with cert.open("xb") as output:
             subprocess.run([binary, "identity"], env=env(name), stdout=output, check=True)
@@ -60,7 +61,7 @@ def check(root, repo, inputs):
     shutil.copytree(inputs / "rust", files / "rust")
 
     def clean(*pending):
-        for name in [master, *names, "stray"]:
+        for name in [master, *three, "stray"]:
             folder = root / name
             allowed = {"keys.db", "history.db", "history.db-wal", "history.db-shm",
                        "slot.lock", "guest.lock"}
@@ -77,11 +78,34 @@ def check(root, repo, inputs):
         assert set(x[0] for x in db.execute("select runner from attempts where clean=0")) == {
             peers[n] for n in pending}
 
+    def scenario(kind):
+        folder = root / kind
+        tests = folder / "test"
+        tests.mkdir(parents=True)
+        (folder / "package.json").write_text('{"packageManager":"bun@1.4.5"}')
+        for i, file in enumerate(sorted({file for file, _ in expected})):
+            body = 'await Bun.sleep(250)'
+            if kind == "unread":
+                body = 'console.log("a".repeat(262144))'
+            if i == 0 and kind == "failed":
+                body = 'throw new Error("expected failure")'
+            if i == 0 and kind == "timeout":
+                body = 'await Bun.sleep(75000)'
+            (folder / file).write_text('import {test} from "bun:test"; test("probe", async () => {' +
+                                       body + '}, 90000);')
+        for cmd in [["init", "-q"], ["add", "."], ["commit", "-qm", "probe"]]:
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                            "-c", "user.name=Grove", "-c", "user.email=probe@example.invalid",
+                            *cmd], cwd=folder, check=True)
+        return folder
+
     def connect(args, order, fault=None, active=()):
+        location = scenario(fault) if fault in ("failed", "timeout", "late", "unread") else repo
+        success = fault in (None, "unread", "broken")
         with ExitStack() as stack:
             def spawn(role, *cmd):
                 exe = mismatch if fault == "version" and role == "west" else binary
-                proc = stack.enter_context(subprocess.Popen([exe, *cmd], cwd=repo, env=env(role),
+                proc = stack.enter_context(subprocess.Popen([exe, *cmd], cwd=location, env=env(role),
                                                            stderr=subprocess.PIPE, stdout=subprocess.PIPE,
                                                            bufsize=0))
                 stack.callback(lambda: proc.kill() if proc.poll() is None else None)
@@ -107,17 +131,51 @@ def check(root, repo, inputs):
                             except BlockingIOError:
                                 return True
                             return False
-                    if all(live(n) for n in [*active, *reversed(active)]):
+                    if fault == "late" and db.execute(
+                            "select count(*) from attempts where run=(select id from runs where state='running')"
+                    ).fetchone() != (4,):
+                        time.sleep(.01)
+                        continue
+                    # Check for the helper processes first so the test
+                    # does not seize a lock while a VM is starting.
+                    if all((root / n / "attempt").is_dir() for n in active):
                         rows = subprocess.check_output(["ps", "-axo", "ppid=,command="], text=True)
                         owners = {int(row.split()[0]) for row in rows.splitlines()
                                   if str(binary) + " __vm " in row}
                         children = {master: ctl, **dict(zip(order, workers))}
-                        if all(children[n].pid in owners for n in active):
+                        if (all(children[n].pid in owners for n in active)
+                                and all(live(n) for n in [*active, *reversed(active)])):
                             print("Overlapping guests", active, flush=True)
                             break
                     time.sleep(.01)
                 run = db.execute("select max(id) from runs").fetchone()[0]
-                if fault == "worker":
+                if fault == "broken":
+                    assert line(ctl.stdout).startswith(f"#{run} revision=")
+                    for _ in active:
+                        assert " running lease=" in line(ctl.stdout)
+                    ctl.stdout.close()
+                elif fault == "unread":
+                    # No stdout reader until exit. The pipe is smaller than
+                    # a single captured console, and no worker may be held up.
+                    assert ctl.wait(timeout=30) == 0
+                    assert db.execute("select count(*) from attempts where run=? and clean=1 and length(log)>262144",
+                                      (run,)).fetchone() == (4,)
+                elif fault == "late":
+                    db.execute("begin immediate")
+                    try:
+                        until = time.monotonic() + 4
+                        while any((root / n / "attempt").exists() for n in active):
+                            assert time.monotonic() < until
+                            time.sleep(.02)
+                        time.sleep(.2)
+                        assert ctl.poll() is None
+                        ctl.terminate()
+                        time.sleep(.1)
+                    finally:
+                        db.rollback()
+                elif fault == "worker-term":
+                    workers[0].terminate()
+                elif fault == "worker":
                     workers[0].kill()
                 elif fault == "controller":
                     ctl.kill()
@@ -125,11 +183,15 @@ def check(root, repo, inputs):
                     cli("cancel", str(run))
                 elif fault == "term":
                     ctl.send_signal(signal.SIGTERM)
-            report, err = ctl.communicate(timeout=1500)
+            if fault == "broken":
+                ctl.wait(timeout=30)
+                report, err = b"", ctl.stderr.read()
+            else:
+                report, err = ctl.communicate(timeout=1500)
             for proc in workers:
                 out, failure = proc.communicate(timeout=30)
-                assert fault or proc.returncode == 0, (out, failure, err)
-            assert (ctl.returncode == 0) == (fault is None), (report[-500:], err)
+                assert not success or proc.returncode == 0, (out, failure, err)
+            assert (ctl.returncode == 0) == success, (report[-500:], err)
             if fault == "partial":
                 assert b"remote teardown pending" in err and b"cleanup=verified" not in report
             if fault == "version":
@@ -162,17 +224,19 @@ def check(root, repo, inputs):
         cli("run", profile)
         fingerprint, owners = membership()
         assert owners == [peers[master]] * 4
-        for name in names:
+        for name in three:
             result = connect(["qualify", name, "--listen", addr, root / (name + ".der")], [name])
             assert f"qualified {name}" in result
             clean()
             print("Verified compiler qualification", name, flush=True)
 
         pool = ["run", profile, "--pool", addr]
+        mixed = ["run", profile, "--local", "--pool", addr]
         assert "duplicate" in cli(*pool, "east", "east", ok=False)
         assert "unavailable" in cli(*pool, "east", "absent", ok=False)
         clean()
         before = db.execute("select count(*) from runs").fetchone()
+        assert "unavailable" in cli(*pool, "--local", "east", ok=False)
         for order, fault in [(["stray"], "pin"), (names, "version")]:
             connect([*pool, *names], order, fault=fault)
             assert before == db.execute("select count(*) from runs").fetchone()
@@ -183,13 +247,27 @@ def check(root, repo, inputs):
             assert membership() == (fingerprint, [peers[n] for n in names] * 2)
 
         probe()
-        connect([*pool, "--local", "west"], ["west"], active=[master, "west"])
+        connect([*mixed, "west"], ["west"], active=[master, "west"])
         assert membership() == (fingerprint, [peers[master], peers["west"]] * 2)
-        for fault in ["cancel", "term", "worker", "controller"]:
+        connect([*pool, *three], three[::-1], active=three)
+        assert membership() == (fingerprint, [peers[n] for n in [*three, "east"]])
+        connect([*mixed, *three], three, active=[master, *three])
+        assert membership() == (fingerprint, [peers[n] for n in [master, *three]])
+        for fault in ["broken", "unread", "late", "failed", "timeout"]:
+            connect([*pool, *names], names, fault=fault, active=names)
+            run, state = db.execute("select id,state from runs order by id desc").fetchone()
+            assert state == {"broken":"passed", "unread":"passed", "late":"cancelled"}.get(fault, fault), state
+            first = fault if fault in ("failed", "timeout") else "passed"
+            statuses = db.execute("select state, clean from attempts where run=? order by id", (run,)).fetchall()
+            assert statuses == [(first, 1)] + [("passed", 1)] * 3, statuses
+            clean()
+            print("Verified", fault, "and all four receipts", flush=True)
+            probe()
+        for fault in ["cancel", "term", "worker-term", "worker", "controller"]:
             connect([*pool, *names], names, fault=fault, active=names)
             run, state = db.execute("select id,state from runs order by id desc").fetchone()
             assert db.execute("select count(*) from attempts where run=?", (run,)).fetchone() == (2,)
-            if fault in ["cancel", "term"]:
+            if fault in ["cancel", "term", "worker-term"]:
                 assert state == "cancelled", state
             else:
                 pending = names[:] if fault == "controller" else names[:1]
@@ -205,7 +283,7 @@ def check(root, repo, inputs):
             clean()
             print("Verified", fault, "and cleanup", flush=True)
             probe()
-        connect([*pool, "--local", "west"], ["west"], fault="controller", active=[master, "west"])
+        connect([*mixed, "west"], ["west"], fault="controller", active=[master, "west"])
         run, = db.execute("select max(id) from runs").fetchone()
         assert "remote teardown pending" in cli("recover", ok=False)
         clean("west")

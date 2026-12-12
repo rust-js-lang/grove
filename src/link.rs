@@ -189,7 +189,7 @@ pub fn pool(
         let uploads: Vec<_> = connected
             .into_iter()
             .map(|(_, pin, stream)| {
-                scope.spawn(move || prepare(root, pin.clone(), stream, Some(plan)))
+                scope.spawn(move || prepare(root, pin.clone(), stream, Some(plan), true))
             })
             .collect();
         uploads
@@ -219,7 +219,7 @@ pub fn assign(
     plan: Option<&[crate::plan::Node]>,
 ) -> Result<Remote> {
     matching_build(&mut stream, &build_digest()?)?;
-    prepare(root, pin, stream, plan)
+    prepare(root, pin, stream, plan, false)
 }
 
 fn prepare(
@@ -227,6 +227,7 @@ fn prepare(
     pin: Vec<u8>,
     mut stream: crate::transport::Channel,
     plan: Option<&[crate::plan::Node]>,
+    pooled: bool,
 ) -> Result<Remote> {
     stream.sock.transfer();
     let tools = plan.map(|nodes| {
@@ -236,7 +237,7 @@ fn prepare(
             nodes.iter().any(|n| n.javascript),
         )
     });
-    wire::send(&mut stream, &tools)?;
+    wire::send(&mut stream, &(tools, pooled))?;
     let (bun, rust, js) = tools.unwrap_or_default();
     for (name, hash) in tools.into_iter().flat_map(|(b, r, j)| inventory(b, r, j)) {
         let data = std::fs::read(root.join("inputs").join(&name))
@@ -316,7 +317,8 @@ pub fn serve(
     use std::io::Read;
     stream.sock.transfer();
     wire::send(&mut stream, &inputs::digest(&std::fs::read(&executable)?))?;
-    let tools: Option<(bool, bool, bool)> = wire::receive(&mut stream)?;
+    // The first peer may connect before the rest of the group.
+    let (tools, pooled): (Option<(bool, bool, bool)>, bool) = wire::next(&mut stream, 120)?;
     let mut files = std::collections::BTreeMap::new();
     let mut budget = 1024usize * 1024 * 1024;
     for (name, hash) in tools.into_iter().flat_map(|(b, r, j)| inventory(b, r, j)) {
@@ -346,7 +348,7 @@ pub fn serve(
         owner: inputs::digest(&peer),
     };
 
-    remote::serve(&mut stream, &slot)
+    remote::serve(&mut stream, &slot, pooled)
 }
 
 #[cfg(test)]
