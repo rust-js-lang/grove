@@ -6,6 +6,7 @@ mod javascript;
 mod link;
 mod plan;
 mod provision;
+mod qualification;
 mod remote;
 mod runner;
 mod script;
@@ -17,8 +18,8 @@ use runner::Runner;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let command = args.next().unwrap_or_default();
+    let mut args = std::env::args().skip(1).peekable();
+    let mut command = args.next().unwrap_or_default();
     if command == "__vm" {
         return runner::helper(
             args.next().context("missing parent")?.parse()?,
@@ -27,14 +28,35 @@ fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT COORDINATOR.der\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT COORDINATOR.der\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
-    let arg = (command != "recover").then(|| args.next()).flatten();
+    let qualify = if command == "qualify" {
+        command = "run".into();
+        Some(args.next().context("missing worker name")?)
+    } else {
+        None
+    };
+    let workspace = qualify.is_some() && args.next_if(|arg| arg == "--workspace").is_some();
+    let arg = if workspace {
+        Some("rust-js-check".to_owned())
+    } else if qualify.is_some() {
+        Some("rust-js-compiler".to_string())
+    } else {
+        (command != "recover").then(|| args.next()).flatten()
+    };
+    let mut named = None;
     let listen = if matches!(command.as_str(), "run" | "recover") {
         match args.next().as_deref() {
             None => None,
+            Some("--runner") if command == "run" && qualify.is_none() => {
+                named = Some((
+                    args.next().context("missing worker name")?,
+                    args.next().context("missing address")?.parse()?,
+                ));
+                None
+            }
             Some("--listen") => Some((
                 args.next().context("missing address")?.parse()?,
                 PathBuf::from(args.next().context("missing worker certificate")?),
@@ -44,6 +66,18 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    ensure!(
+        qualify.is_none() || listen.is_some(),
+        "qualify requires --listen ADDRESS WORKER.der"
+    );
+    ensure!(
+        named.is_none()
+            || matches!(
+                arg.as_deref(),
+                Some("rust-js" | "rust-js-compiler" | "rust-js-types" | "rust-js-check")
+            ),
+        "named workers require a built-in Rust.js profile"
+    );
     let peer = if command == "worker" {
         Some(PathBuf::from(
             args.next().context("missing coordinator certificate")?,
@@ -92,6 +126,7 @@ fn main() -> Result<()> {
         .create(&root)?;
     let root = root.canonicalize()?;
     let db = coordinator::open(&root)?;
+    qualification::init(&db)?;
     if command == "identity" && arg.is_none() {
         return link::export(&root);
     }
@@ -106,6 +141,8 @@ fn main() -> Result<()> {
     match command.as_str() {
         "status" => return coordinator::status(&db, arg.map(|n| n.parse()).transpose()?),
         "cancel" => return coordinator::cancel(&db, arg.context("specify run ID")?.parse()?),
+        "runners" if arg.is_none() => return qualification::list(&db, &link::build_digest()?),
+        "retire" if arg.is_some() => {}
         "dev" | "recover" if arg.is_none() => {}
         "run" => {}
         "stage"
@@ -122,6 +159,9 @@ fn main() -> Result<()> {
         id: coordinator::identity(&db)?,
     };
     coordinator::reconcile(&local, &db)?;
+    if command == "retire" {
+        return qualification::retire(&db, arg.as_ref().unwrap());
+    }
     if command == "stage" {
         let (src, graph) = resolve(Some(&slot))?;
         return provision::with_workspace(&root, |tmp| {
@@ -152,14 +192,57 @@ fn main() -> Result<()> {
         let pack = (arg.as_deref() == Some("rust-js-check"))
             .then(|| src.pack(&slot))
             .transpose()?;
-        let remote = listen
-            .map(|(addr, path)| link::listen(&root, addr, &path, Some(&graph)))
-            .transpose()?;
+        let qualification_inputs = if named.is_some() || qualify.is_some() {
+            let build = link::build_digest()?;
+            let env = vendor
+                .as_deref()
+                .map(|bytes| qualification::environment(&build, bytes));
+            Some((build, env, modules.as_deref().map(inputs::digest)))
+        } else {
+            None
+        };
+        let remote = if let Some((addr, path)) = listen {
+            let pin = link::external_peer(&root, &path)?;
+            if let Some(ref name) = qualify {
+                qualification::start(&db, name, &pin)?;
+            } else {
+                qualification::unmanaged(&db, &pin)?;
+            }
+            Some(link::listen(&root, addr, pin, Some(&graph))?)
+        } else if let Some((name, addr)) = named {
+            let (build, environment, js) = qualification_inputs
+                .as_ref()
+                .context("missing build identity")?;
+            let pin =
+                qualification::select(&db, &name, build, environment.as_deref(), js.as_deref())?;
+            Some(link::listen(&root, addr, pin, Some(&graph))?)
+        } else {
+            None
+        };
         let selected: &dyn Runner = if let Some(ref target) = remote {
             coordinator::reconcile(target, &db)?;
             target
         } else {
             &local
+        };
+        // For a workspace grant, prove the compiler first on the same
+        // authenticated session and source, with its own guest and lease.
+        let compiler_proof = if workspace {
+            let compiler = plan::compile(&src.files, "compiler")?;
+            let run = coordinator::run(
+                &[selected],
+                &db,
+                &src,
+                &compiler,
+                runner::Bundles {
+                    vendor: vendor.as_deref(),
+                    ..Default::default()
+                },
+            )?;
+            qualification::check_compiler(&db, selected.id(), run)?;
+            Some(run)
+        } else {
+            None
         };
         let result = coordinator::run(
             &[selected],
@@ -172,14 +255,30 @@ fn main() -> Result<()> {
                 git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
             },
         );
-        if let Some(target) = remote {
+        if let Some(ref target) = remote {
             let _ = target.close();
         }
-        return result;
+        let run = result?;
+        if let Some(name) = qualify {
+            let (build, environment, js) =
+                qualification_inputs.context("missing build identity")?;
+            qualification::grant(
+                &db,
+                &name,
+                selected.id(),
+                compiler_proof.unwrap_or(run),
+                js.as_deref().map(|digest| (run, digest)),
+                &build,
+                environment
+                    .as_deref()
+                    .context("missing qualification inputs")?,
+            )?;
+        }
+        return Ok(());
     }
     if command == "recover" {
         if let Some((addr, path)) = listen {
-            let target = link::listen(&root, addr, &path, None)?;
+            let target = link::listen(&root, addr, link::peer(&path)?, None)?;
             coordinator::reconcile(&target, &db)?;
             target.close()?;
         }

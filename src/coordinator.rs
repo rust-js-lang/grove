@@ -111,7 +111,7 @@ pub fn run(
     src: &Source,
     plan: &[Node],
     bundles: runner::Bundles,
-) -> Result<()> {
+) -> Result<i64> {
     for node in plan.iter().filter(|n| !n.barrier()) {
         ensure!(
             workers
@@ -157,7 +157,7 @@ pub fn run(
     println!("#{run} {state}");
     outcome?;
     ensure!(state == "passed", "run #{run} {state}");
-    Ok(())
+    Ok(run)
 }
 
 fn schedule(

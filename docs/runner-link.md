@@ -94,3 +94,49 @@ Transfer time and memory use grow with the staged inputs. The worker allows
 The loopback test cannot validate a Mini's virtualization entitlement,
 capacity, firewall, sleep behavior or restart policy. Automatic enrollment,
 persistent service and scheduling across a pool remain future work.
+
+## Qualify and reuse a name
+
+Use a fresh pair of homes for this trial. Qualification reserves a name
+and key in the coordinator home, even if the proof fails. Check the
+fingerprint first. Prepare the compiler inputs on the coordinator from a
+trusted Rust.js commit, then request a proof.
+
+```sh
+grove stage rust-js-compiler
+grove qualify mini-01 --listen 127.0.0.1:47731 "$pair/worker.der"
+```
+
+Run the same worker command in the other terminal. Qualification uses
+the normal disposable compiler job, compares native and JavaScript output
+and verifies teardown. Check the proof ID and the worker fingerprint.
+
+```sh
+grove runners
+grove run rust-js --runner mini-01 127.0.0.1:47731
+```
+
+Start the worker again for the new run. This proof also authorizes
+`rust-js-compiler`. To include `rust-js-types` and `rust-js-check`, use the
+following on the coordinator, then start the worker once more.
+
+```sh
+grove stage rust-js-check
+grove qualify mini-01 --workspace --listen 127.0.0.1:47731 "$pair/worker.der"
+```
+
+The same foreground connection must return two clean results on the same
+revision, one compiler guest and one workspace guest. Check both proof IDs
+in `grove runners`. Workspace jobs require the tested modules bundle.
+Requalify after changing either signed binary or
+the compiler dependency bundle. A listing shows the last proof. Connection
+and input compatibility are checked again at dispatch. The manual link
+continues to support other profiles with an unregistered peer.
+
+A failed or interrupted proof leaves the worker unqualified. Recover
+uncertain work with its original certificate, then qualify the same name
+again. One name cannot change keys, and a key cannot take a second name.
+Use `grove retire mini-01` only when ready to permanently disable assignments
+to this identity in this coordinator home. History remains readable.
+Retirement does not remove any software, change the worker or revoke
+its use with other coordinators.

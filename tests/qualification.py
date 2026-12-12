@@ -1,0 +1,162 @@
+"""Prove that only the named, pinned worker gains compiler eligibility."""
+import argparse
+from contextlib import closing
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+
+from benchmark import cases
+from m1 import BINARY
+
+
+def check(root, repo, inputs, full, workspace):
+    tool = root / "grove"
+    shutil.copy2(BINARY, tool)
+    coordinator = root / "coordinator"
+    worker = root / "worker"
+    other = root / "other"
+    address = "127.0.0.1:0"
+
+    def env(home):
+        return dict(os.environ, GROVE_HOME=str(home), GIT_OPTIONAL_LOCKS="0")
+
+    def cli(*args, ok=True, timeout=20):
+        proc = subprocess.run([tool, *args], env=env(coordinator), cwd=repo, text=True,
+                              capture_output=True, timeout=timeout)
+        assert (proc.returncode == 0) == ok, (args, proc.stdout, proc.stderr)
+        return proc.stdout + proc.stderr
+
+    for home in (coordinator, worker, other):
+        with home.with_suffix(".der").open("xb") as public:
+            subprocess.run([tool, "identity"], env=env(home), cwd=root, check=True, stdout=public)
+    cert = worker.with_suffix(".der")
+    fingerprint = hashlib.sha256(cert.read_bytes()).hexdigest()
+    files = coordinator / "inputs"
+    files.mkdir()
+    for name in ["base", "kernel", "bun", "cpp", "gcc"]:
+        shutil.copy2(inputs / name, files / name)
+    shutil.copytree(inputs / "rust", files / "rust")
+
+    if workspace:
+        shutil.copytree(inputs / "js", files / "js")
+
+    def connect(*args, runner=worker, exe=tool, ok=True):
+        with subprocess.Popen([tool, *args], env=env(coordinator), cwd=repo,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as ctl:
+            try:
+                listening = ctl.stderr.readline()
+                assert listening.startswith("Listening on 127.0.0.1:"), listening
+                assert fingerprint in listening
+                with subprocess.Popen([exe, "worker", listening.split()[2],
+                                       coordinator.with_suffix(".der")], env=env(runner), cwd=root,
+                                      text=True, stderr=subprocess.PIPE) as resp:
+                    try:
+                        out, err = ctl.communicate(timeout=4300)
+                        _, failure = resp.communicate(timeout=20)
+                        assert (ctl.returncode == 0) == ok, (out, err, failure)
+                        assert (resp.returncode == 0) == ok, (out, err, failure)
+                        return out + err
+                    finally:
+                        if resp.poll() is None:
+                            resp.kill()
+            finally:
+                if ctl.poll() is None:
+                    ctl.kill()
+
+    def clean():
+        for home in [coordinator, worker, other]:
+            allowed = {"history.db", "history.db-wal", "history.db-shm", "keys.db",
+                       "slot.lock", "guest.lock"}
+            if home == coordinator:
+                allowed.add("inputs")
+            assert not {file.name for file in home.iterdir()} - allowed
+            for name in ("slot.lock", "guest.lock"):
+                if (home / name).exists():
+                    with (home / name).open() as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert os.fsencode(tool) + b" __vm" not in subprocess.check_output(
+            ["ps", "-ax", "-o", "command="])
+        assert not db.execute("select id from attempts where clean=0").fetchall()
+        assert not db.execute("select id from runs where state in ('running','quarantined')").fetchall()
+
+    with closing(sqlite3.connect(coordinator / "history.db", isolation_level=None)) as db:
+        wrong = root / "different-build"
+        shutil.copy2(tool, wrong)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
+                        "invalid.example.grove-test", wrong], check=True)
+        assert "Grove builds differ" in connect("run", "rust-js", "--listen", address, cert,
+                                                exe=wrong, ok=False)
+        clean()
+        assert not cli("runners").strip()
+        qualify = ["qualify", "mini-01", "--listen", address, cert]
+        named = ["run", "rust-js", "--runner", "mini-01", address]
+        invalid = root / "invalid.der"
+        invalid.write_bytes(b"not a certificate")
+        assert "invalid public DER" in cli(*qualify[:-1], invalid, ok=False)
+        assert "separate identity" in cli(*qualify[:-1], coordinator.with_suffix(".der"), ok=False)
+        assert not cli("runners").strip()
+        connect(*qualify, runner=other, ok=False)
+        clean()
+        assert "mini-01 unqualified" in cli("runners")
+        assert "qualify again" in cli(*named, ok=False)
+        assert "registered certificate" in cli("run", "rust-js", "--listen", address, cert, ok=False)
+        assert "another certificate" in cli(*qualify[:-1], other.with_suffix(".der"), ok=False)
+        assert "already registered" in cli("qualify", "alias", "--listen", address, cert, ok=False)
+        assert not db.execute("select id from runs").fetchall()
+        clean()
+        print("Verified wrong build, wrong identity, duplicate name and alias rejection", flush=True)
+        if full or workspace:
+            if workspace:
+                qualify.insert(2, "--workspace")
+            report = connect(*qualify)
+            assert "qualified mini-01" in report and "cleanup=verified" in report
+            assert "Comparing test/corpus/adapter_drops.rs" in report
+            clean()
+            status = cli("runners")
+            assert "mini-01 qualified" in status and fingerprint in status
+            proof, output = db.execute("select proof, output from workers").fetchone()
+            assert f"proof=#{proof}" in status
+            assert f"{output}  /tmp/native.log" in report and f"{output}  /tmp/js.log" in report
+            assert db.execute("select runner, state, clean from attempts where run=?",
+                              (proof,)).fetchall() == [(fingerprint, "passed", 1)]
+            print("Verified named compiler proof", status.strip(), flush=True)
+            if workspace:
+                check_id, = db.execute("select workspace from workers").fetchone()
+                assert check_id > proof and f"workspace=#{check_id}" in status
+                assert db.execute("select runner, state, clean from attempts where run=?",
+                                  (check_id,)).fetchall() == [(fingerprint, "passed", 1)]
+                assert "Passed cargo test --locked" in report
+                assert "Passed cargo check --locked --target wasm32-wasip1" in report
+                assert "Native resolver verified" in connect("run", "rust-js-types", *named[2:])
+                clean()
+                print("Verified workspace qualification and fresh named typecheck", flush=True)
+            assert cases(connect(*named))
+            clean()
+            connect(*qualify, runner=other, ok=False)
+            assert "mini-01 unqualified" in cli("runners")
+            assert "qualify again" in cli(*named, ok=False)
+            clean()
+            print("Verified fresh named run and failed requalification", flush=True)
+        cli("retire", "mini-01")
+        assert "mini-01 retired" in cli("runners")
+        assert "qualify again" in cli(*named, ok=False)
+        assert "retired" in cli(*qualify, ok=False)
+        assert "registered certificate" in cli("run", "rust-js", "--listen", address, cert, ok=False)
+        clean()
+        print("Verified retirement", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("inputs", type=Path)
+    parser.add_argument("--compiler", action="store_true")
+    parser.add_argument("--workspace", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(directory), args.repo.resolve(), args.inputs.resolve(), args.compiler, args.workspace)

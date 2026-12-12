@@ -105,6 +105,11 @@ receives verified inputs in memory and runs disposable guests. Use
 `grove recover --listen IP:PORT WORKER.der` and reconnect the same worker
 to reconcile an interrupted assignment.
 
+[Qualify a named worker](docs/runner-link.md#qualify-and-reuse-a-name)
+to require a verified compiler result from that key before using
+`grove run rust-js --runner NAME IP:PORT`. Use `grove runners` to inspect
+proofs and `grove status ID` to see the selected revision and receipt.
+
 ## Inspect or stop work
 
 - `grove status` lists recent runs. `grove status ID` includes the revision,

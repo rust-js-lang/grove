@@ -106,7 +106,7 @@ impl Identity {
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
-fn roots(peer: &[u8]) -> Result<RootCertStore> {
+pub(crate) fn roots(peer: &[u8]) -> Result<RootCertStore> {
     let mut trust = RootCertStore::empty();
     trust.add(CertificateDer::from(peer))?;
     Ok(trust)

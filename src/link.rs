@@ -42,7 +42,7 @@ pub fn export(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn peer(path: &Path) -> Result<Vec<u8>> {
+pub fn peer(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -52,7 +52,17 @@ fn peer(path: &Path) -> Result<Vec<u8>> {
         !bytes.is_empty() && bytes.len() < 16384,
         "expected public DER certificate"
     );
+    crate::transport::roots(&bytes).context("invalid public DER certificate")?;
     Ok(bytes)
+}
+
+pub fn external_peer(root: &Path, path: &Path) -> Result<Vec<u8>> {
+    let pin = peer(path)?;
+    ensure!(
+        keys(root)?.certificate != pin,
+        "worker needs a separate identity"
+    );
+    Ok(pin)
 }
 
 // All file names come from the binary. No remote-supplied path is opened.
@@ -80,17 +90,16 @@ fn inventory(bun: bool, rust: bool, js: bool) -> Vec<(String, &'static str)> {
 // The trial installs the same signed artifact at both ends. Require
 // matching VM code, protocol, guest scripts and pins before sending data.
 // This is compatibility detection, not attestation of a trusted operator.
-fn build_digest() -> Result<String> {
+pub fn build_digest() -> Result<String> {
     Ok(inputs::digest(&std::fs::read(std::env::current_exe()?)?))
 }
 
 pub fn listen(
     root: &Path,
     address: SocketAddr,
-    path: &Path,
+    pin: Vec<u8>,
     plan: Option<&[crate::plan::Node]>,
 ) -> Result<Remote> {
-    let pin = peer(path)?;
     let identity = keys(root)?;
     ensure!(
         identity.certificate != pin,
