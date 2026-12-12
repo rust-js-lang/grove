@@ -73,7 +73,7 @@ runs with warm external caches and an unregistered runner. Report separately.
 | Persistent | Its service survives closing Terminal and reconnects. Test a reboot separately and record any required login. |
 | Useful | This exact runner builds the same compiler and passes the native-vs-JS adapter_drops.rs case. Route only to that machine and verify its identity in the receipt. |
 
-Measure [verified cleanup](../execution.md) separately from time to first
+Measure [verified cleanup](../../DESIGN.md#completion-protocol) separately from time to first
 test result. Record residual files, processes, global tool changes and time
 until the runner can accept a fresh job. Mark unavailable guarantees explicitly.
 

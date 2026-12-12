@@ -1,0 +1,27 @@
+# Architecture decision records
+
+[DESIGN.md](../DESIGN.md) describes the current system design. Each record
+here explains one choice, what prompted it and its consequences. Accepted
+means adopted in the design. Implementation status is tracked separately.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-reuse-the-existing-cluster-stack.md) | Reuse the existing cluster stack | Superseded |
+| [0002](0002-publish-verified-git-history.md) | Publish verified Git history to GitHub | Accepted |
+| [0003](0003-standalone-grove.md) | Build Grove as a standalone Rust platform | Accepted |
+| [0004](0004-two-enrollment-paths.md) | Support local and remote runner enrollment | Accepted |
+| [0005](0005-disposable-execution.md) | Make execution disposable and persistence optional | Accepted |
+| [0006](0006-reusable-actions-and-workflows.md) | Separate step reuse from workflow reuse | Accepted |
+
+## Recording a decision
+
+1. For an architectural choice, copy [the template](template.md) to the next
+   four-digit number and a short descriptive filename. Never reuse a number.
+2. Describe the problem, alternatives, decision and consequences. Link the
+   relevant section of DESIGN.md and any research. Add a row above.
+3. When accepting a decision, update DESIGN.md in the same change. Keep
+   proposals out of the current design until they are accepted.
+4. To reverse a decision, add a new record. Mark the old one superseded and
+   link both directions. Preserve its original reasoning and date.
+
+The first six records reconstruct the design history from the linked commits.
