@@ -1,6 +1,17 @@
 # First milestone — one mini, one Rust.js result
 
-The proposed operator command on the MacBook is `grove join machine-11.local`.
+[GitHub Actions is the usability baseline](research/runner-onboarding.md).
+Support two entry points for the first milestone.
+
+- **Fresh Mac.** On the controller, choose Add runner (CLI equivalent
+  `grove runner add`). Paste the generated installer command into Terminal
+  on the mini and confirm the code on the controller.
+  No Remote Login, preinstalled Grove CLI or inventory required.
+- **Managed Mac.** Run `grove join machine-11.local` on the MacBook using
+  existing trusted SSH access.
+
+Show **connected** as soon as registration succeeds. Show preparation
+progress and eligible checks separately.
 Success means the named mini returned a verified Rust.js result through
 Grove's normal job path. Another idle Mac cannot satisfy this check.
 
@@ -9,20 +20,26 @@ Grove's normal job path. Another idle Mac cannot satisfy this check.
 The coordinator on 04 holds a trusted Rust.js snapshot, a signed runner
 release and a prepared dependency bundle for the target Mac. The MacBook
 has a Grove administrator identity. The mini has completed macOS setup
-and accepts trusted SSH access. Report any required macOS consent or
+and has either local Terminal access or trusted SSH access. Report any required macOS consent or
 administrator prompt separately. Measure hands-on time and download time
 independently.
 
 ## Join protocol
 
-1. **Inspect.** Resolve the SSH destination, verify its host key, detect OS,
+1. **Inspect.** For remote join verify the SSH host key. For local join
+   generate a command containing the coordinator address, key pin and an
+   expiring request ID. Keep credentials out of shell history. Verify the
+   bootstrap download against the pin before execution. Both paths detect OS,
    architecture, memory, CPU and free disk. Test access from the mini to the
    pinned Grove endpoint. A failed preflight leaves the mini unchanged.
-2. **Install.** Copy the matching verified Grove binary over SSH and install
+2. **Install.** Transfer the verified binary over pinned HTTPS or SSH and install
    a launchd service running as a restricted account. Limit changes to
    Grove's service, identity and owned storage. Leave global Git settings,
    agent logins, FileVault, auto-login and power policy alone.
-3. **Enroll.** Generate a key on the mini. Through the administrator session
+3. **Enroll.** Generate a key on the mini. For local join,
+   confirm the matching short code on the controller, bound to the cluster,
+   request and runner public key. Expire unused requests after ten minutes.
+   For SSH join use the authenticated controller session directly. In either case,
    authorize one short-lived enrollment bound to that public key and cluster.
    The runner connects outbound over TLS, verifies the coordinator identity
    and proves possession of its key. Issue a revocable machine credential
@@ -57,6 +74,8 @@ independently.
 - Start on a clean SSH-ready mini with no fleet tools, manual inventory,
   developer accounts or public network. After staging prerequisites on 04,
   one join command produces a valid result on that exact machine.
+- Repeat with Remote Login disabled using the local command. Reject an
+  expired request, a mismatched code and reuse of an approved request.
 - Repeat join, interrupt installation, reboot the mini and reconnect. Verify
   one identity, one service and a fresh heartbeat. Record any OS unlock step.
 - Inject a wrong result, a duplicate name, an expired enrollment and a missed

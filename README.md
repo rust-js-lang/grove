@@ -7,7 +7,7 @@ reproducible result from the minis. A GitHub outage should delay publication
 only.
 
 Grove is a standalone Rust project. One binary provides the CLI, coordinator
-and runner. The first milestone is adding an SSH-ready mini from the MacBook
+and runner. The first milestone is adding a mini locally or over SSH
 and seeing that specific mini pass a real Rust.js case.
 
 **Status** — architecture proposal and an offline Git experiment. No cluster
@@ -33,6 +33,7 @@ flowchart TB
     P -->|fast forward| H
 ```
 
+- [Runner setup comparison](docs/research/runner-onboarding.md) defines how to benchmark the proposed flow against GitHub Actions, Takt, GitLab and our cluster.
 - [Joining a runner](docs/runner.md) defines the first milestone and its acceptance tests.
 - [Cluster architecture and rollout](docs/architecture.md) covers placement, development, verification and recovery.
 - [Publishing Rust.js](docs/publication.md) describes the weekly checkpoint, divergence handling and cutover.
