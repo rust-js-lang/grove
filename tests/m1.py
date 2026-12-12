@@ -80,6 +80,30 @@ class Mac:
         print(f"#{run} {state} verified {len(attempts)} guest(s)", flush=True)
         return report
 
+    def busy_writer(self):
+        with subprocess.Popen([self.binary, "run", "timeout"], cwd=self.repo,
+                              env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as proc:
+            until = time.monotonic() + 10
+            while not (self.home / "attempt").exists():
+                assert proc.poll() is None and time.monotonic() < until
+                time.sleep(.01)
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                time.sleep(3.6)
+                assert proc.poll() is None  # Waiting to commit the final receipt.
+                assert not (self.home / "attempt").exists()
+                with (self.home / "guest.lock").open() as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert os.fsencode(self.binary) + b" __vm" not in subprocess.check_output(
+                    ["ps", "-ax", "-o", "command="])
+            finally:
+                self.db.rollback()
+            log = proc.communicate(timeout=10)[0]
+            assert proc.returncode != 0, log
+        assert "markers-created" in self.verify("timeout")
+        assert self.row("select execute_ms from attempts order by id desc")[0] < 3000
+
     def interrupt(self, mode):
         with subprocess.Popen([self.binary, "run", "slow"], cwd=self.repo,
                               env=self.env, stdout=subprocess.PIPE,
@@ -249,6 +273,8 @@ jobs:
         report = mac.verify(name)
         assert "markers-created" in report and "forbidden" not in report
         mac.probe()
+    mac.busy_writer()
+    mac.probe()
     mac.cli("run", "overflow", ok=False)
     assert "console limit exceeded" in mac.verify("error")
     mac.probe()

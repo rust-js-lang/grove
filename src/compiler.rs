@@ -32,12 +32,13 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     }
     for (name, _, _) in pins(HOST) {
         ensure!(
-            Command::new("/usr/bin/tar")
-                .current_dir(tmp)
-                .args(["--strip-components", "2", "-xf"])
-                .arg(dir.join(name))
-                .status()?
-                .success(),
+            crate::provision::run(
+                Command::new("/usr/bin/tar")
+                    .current_dir(tmp)
+                    .args(["--strip-components", "2", "-xf"])
+                    .arg(dir.join(name))
+            )?
+            .success(),
             "unpack {name}"
         );
     }
@@ -46,6 +47,7 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     // Only materialize ordinary project files for resolution, excluding
     // repository Cargo settings, symlinks and local credentials.
     for entry in tar::Archive::new(src.tar.as_slice()).entries()? {
+        crate::provision::active()?;
         let mut entry = entry?;
         if entry.header().entry_type().is_file() && !entry.path()?.starts_with(".cargo") {
             ensure!(entry.unpack_in(&project)?, "unsafe archive entry");
@@ -53,21 +55,26 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     }
     let vendor = tmp.join("vendor");
     fs::create_dir(&vendor)?;
-    let output = Command::new(tmp.join("bin/cargo"))
-        .current_dir(&project)
-        .env_clear()
-        .env("HOME", tmp)
-        .env("CARGO_HOME", tmp.join("cargo-home"))
-        .env("RUSTC", tmp.join("bin/rustc"))
-        .env("PATH", "/usr/bin:/bin")
-        .args(["vendor", "--locked", "--versioned-dirs", "../vendor/crates"])
-        .output()?;
+    let stdout = tmp.join("cargo.out");
+    let stderr = tmp.join("cargo.err");
+    let status = crate::provision::run(
+        Command::new(tmp.join("bin/cargo"))
+            .current_dir(&project)
+            .env_clear()
+            .env("HOME", tmp)
+            .env("CARGO_HOME", tmp.join("cargo-home"))
+            .env("RUSTC", tmp.join("bin/rustc"))
+            .env("PATH", "/usr/bin:/bin")
+            .args(["vendor", "--locked", "--versioned-dirs", "../vendor/crates"])
+            .stdout(fs::File::create_new(&stdout)?)
+            .stderr(fs::File::create_new(&stderr)?),
+    )?;
     ensure!(
-        output.status.success(),
+        status.success(),
         "cargo vendor: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&fs::read(stderr)?)
     );
-    let config = String::from_utf8(output.stdout)?;
+    let config = fs::read_to_string(stdout)?;
     ensure!(
         config.contains("directory = \"../vendor/crates\""),
         "unexpected source config"
@@ -106,6 +113,7 @@ fn pack(vendor: &Path, dest: &Path) -> Result<()> {
     tar.mode(tar::HeaderMode::Deterministic);
     let mut queue = vec![vendor.to_owned()];
     while let Some(dir) = queue.pop() {
+        crate::provision::active()?;
         let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {

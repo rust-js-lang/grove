@@ -37,6 +37,35 @@ def ordinary(directory, repo, inputs):
     print("Verified malformed manifest and checksum failure cleanup before recovery, clean restart")
 
 
+def interrupt(directory, repo, inputs):
+    mac = Mac(directory, repo, inputs)
+    for leader in (False, True):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with subprocess.Popen([mac.binary, "stage", "rust-js-compiler"], cwd=repo,
+                                  env=mac.env, start_new_session=leader,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True) as proc:
+                until = time.monotonic() + 30
+                while not list(mac.home.glob("provision-*/bin/*")):
+                    assert proc.poll() is None and time.monotonic() < until
+                    time.sleep(.01)
+                group = int((mac.home / "provision.lease").read_text().split()[0])
+                assert (proc.pid == group) == leader
+                proc.send_signal(sig)
+                log = proc.communicate(timeout=12)[0]
+                assert proc.returncode and "provisioning interrupted" in log, log
+            mac.clean()
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError("surviving provisioning process group")
+            assert "cleanup=verified" in mac.cli("dev")
+            mac.clean()
+            print("Clean interruption", sig.name, "leader", leader, flush=True)
+
+
 def check(root, repo, inputs):
     shutil.copytree(inputs, root / "inputs")
     env = dict(os.environ, GROVE_HOME=str(root))
@@ -83,5 +112,7 @@ def check(root, repo, inputs):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         ordinary(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    with tempfile.TemporaryDirectory() as directory:
+        interrupt(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())

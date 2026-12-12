@@ -15,7 +15,6 @@ use std::{
 // Start a new group before acquiring the slot. The worker owns that slot,
 // so losing the forwarding CLI cannot open admission while it is active.
 pub fn launch(args: impl Iterator<Item = String>) -> Result<()> {
-    runner::signals();
     let mut child = Command::new(std::env::current_exe()?)
         .args(args)
         .process_group(0)
@@ -26,14 +25,41 @@ pub fn launch(args: impl Iterator<Item = String>) -> Result<()> {
             return Ok(());
         }
         if runner::STOP.load(Ordering::Relaxed) {
-            // The child is unreaped, so its process group ID cannot be reused.
+            // The child is unreaped, so its PID cannot be reused.
             unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGTERM);
+                libc::kill(child.id() as i32, libc::SIGTERM);
             }
             child.wait()?;
-            anyhow::bail!("provisioning interrupted, run grove recover");
+            anyhow::bail!("provisioning interrupted");
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn active() -> Result<()> {
+    ensure!(
+        !runner::STOP.load(Ordering::Relaxed),
+        "provisioning interrupted"
+    );
+    Ok(())
+}
+
+// The supervisor retains the slot until the child is reaped. Signal only
+// our own unreaped child. A surviving descendant still fences cleanup.
+pub fn run(command: &mut Command) -> Result<std::process::ExitStatus> {
+    active()?;
+    let mut child = command.spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            active()?;
+            return Ok(status);
+        }
+        if active().is_err() {
+            let _ = child.kill();
+            child.wait()?;
+            anyhow::bail!("provisioning interrupted");
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -65,7 +91,7 @@ pub fn with_workspace(root: &Path, stage: impl FnOnce(&Path) -> Result<()>) -> R
     writeln!(journal, "{} {id}", std::process::id())?;
     journal.sync_all()?;
     fs::create_dir(&dir)?;
-    let outcome = stage(&dir);
+    let outcome = active().and_then(|_| stage(&dir)).and_then(|_| active());
     // Even an unsuccessful command must reap its children and remove scratch
     // before returning. An uncertain group keeps the journal for recovery.
     let cleanup = if alone() {

@@ -195,6 +195,9 @@ fn schedule(
             |r| r.get::<_, i64>(0),
         )?;
         println!("{} running lease={lease}", node.id);
+        // Provisional logs must never wait for a SQLite writer while
+        // the VM is live. Restore normal retries for durable receipts.
+        c.busy_timeout(Duration::ZERO)?;
         let receipt = selected.dispatch(
             runner::Attempt {
                 id: &lease.to_string(),
@@ -214,6 +217,7 @@ fn schedule(
             },
             &|| cancelled(c, run),
         );
+        c.busy_timeout(Duration::from_secs(5))?;
         ensure!(
             receipt.runner == worker && receipt.lease == lease.to_string(),
             "mismatched receipt"

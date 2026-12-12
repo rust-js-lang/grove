@@ -48,6 +48,7 @@ fn main() -> Result<()> {
         planned = Some((src, graph));
     }
     let provisioning = matches!(command.as_str(), "dev" | "stage");
+    runner::signals();
     if provisioning && !provision::leader() {
         return provision::launch(std::env::args().skip(1));
     }
@@ -72,9 +73,6 @@ fn main() -> Result<()> {
         _ => anyhow::bail!("invalid invocation, see grove --help"),
     }
     let _slot = runner::lock(&root.join("slot.lock"))?;
-    if !provisioning {
-        runner::signals();
-    }
     let local = runner::Local {
         root: &root,
         id: coordinator::identity(&db)?,
@@ -101,7 +99,6 @@ fn main() -> Result<()> {
         return Ok(());
     }
     provision::with_workspace(&root, |tmp| inputs::install(&root.join("inputs"), tmp))?;
-    runner::signals();
     let proof = local.dispatch(
         runner::Attempt {
             id: "qualification",

@@ -44,25 +44,27 @@ pub fn install(dir: &Path, tmp: &Path) -> Result<()> {
     Ok(())
 }
 pub fn stage(dir: &Path, name: &str, hash: &str, url: &str, tmp: &Path) -> Result<()> {
+    crate::provision::active()?;
     let path = dir.join(name);
     if !path.exists() {
         eprintln!("Staging {name}");
         let tmp = tmp.join("download.part");
-        let status = Command::new("/usr/bin/curl")
-            .args([
-                "-q",
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--max-time",
-                "180",
-                "--retry",
-                "2",
-                "-o",
-            ])
-            .arg(&tmp)
-            .arg(url)
-            .status()?;
+        let status = crate::provision::run(
+            Command::new("/usr/bin/curl")
+                .args([
+                    "-q",
+                    "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--max-time",
+                    "180",
+                    "--retry",
+                    "2",
+                    "-o",
+                ])
+                .arg(&tmp)
+                .arg(url),
+        )?;
         ensure!(status.success(), "download failed for {name}");
         ensure!(
             digest(&fs::read(&tmp)?) == hash,
