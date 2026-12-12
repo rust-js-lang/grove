@@ -84,7 +84,8 @@ Use `grove status ID` with the printed run number. This profile requires
 a Mac capable of assigning six CPUs and 14 GiB to a Linux VM. Allow several
 minutes and a few GiB of free disk. Staging downloads the pinned toolchain
 and resolves the committed Cargo.lock with a private, empty Cargo home.
-Repeat staging when that lockfile changes. If provisioning is interrupted,
+Restage after upgrading Grove or changing Cargo.lock,
+serde/Cargo.toml or serde/Cargo.lock. If provisioning is interrupted,
 run `grove recover`. A surviving Cargo process can temporarily block
 recovery. Retry when it exits. Grove supports the reviewed
 Rust 1.100.0 manifest at Rust.js `a2ccd87`. A changed toolchain requires
@@ -111,7 +112,7 @@ grove run rust-js-check
 
 Both jobs use the large VM described above. The combined stage includes
 the inputs for both individual profiles. Repeat it after changes to
-Cargo.lock, bun.lock, package manifests, workspace CLI entry points or
+either Cargo.lock, serde/Cargo.toml, bun.lock, package manifests, workspace CLI entry points or
 pinned tool inputs. Restage once after upgrading from the two-file bundle
 format. Staging needs network access. Bun installs for Linux ARM64 with lifecycle
 scripts disabled. Each offline job gets a fresh copy of the modules.
@@ -122,6 +123,31 @@ build, four Bun test files with project preload and one corpus case.
 It verifies a shallow Git snapshot of HEAD inside the guest. It covers a
 subset of Rust.js CI. Browser tests, the rest of the corpus and historical
 comparisons need additional coverage.
+
+## Run specific Rust.js test files
+
+```sh
+grove stage rust-js-tests
+grove plan rust-js-tests --file diagnostics.test.ts --file test/emission.test.ts
+grove run rust-js-tests --file diagnostics.test.ts --file test/emission.test.ts
+```
+
+Restage once after upgrading. The updated Cargo bundle includes the
+separate locked workspace that builds serde for compiler tests. Staging
+this profile also prepares the other Rust.js workspace profiles.
+
+Supply one or more committed top-level `test/NAME.test.ts` files.
+Use `--sha` before the first `--file` to pin a revision. Append
+`--runner NAME IP:PORT` to use a workspace-qualified worker.
+Grove sorts the files, builds the compiler once, and runs one Bun process
+per file with project setup. It requires positive, matching test counts
+for each file and rejects reported skips, todos, filtering and failures.
+
+Files share a guest for up to one hour with a 2 MiB console limit.
+The guest enables loopback for localhost tests and has no external NIC.
+Split larger selections across runs. This command runs the files you
+name. It does not install browsers, infer affected files, or provide a
+full CI verdict. See [targeted test notes](docs/research/targeted-bun.md).
 
 ## Select Rust.js corpus cases
 

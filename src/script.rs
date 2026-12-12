@@ -34,6 +34,13 @@ validate() {
             literal(&node.cases.join("\n"))?
         )?;
     }
+    if !node.test_files.is_empty() {
+        writeln!(
+            script,
+            "printf '%s\\n' {} > /grove/test-files",
+            literal(&node.test_files.join("\n"))?
+        )?;
+    }
     for (i, cmd) in node.commands.iter().enumerate() {
         writeln!(
             script,
@@ -76,6 +83,9 @@ validate() {
 pub fn extract(node: &Node, log: &str) -> Result<Map<String, String>> {
     if !node.cases.is_empty() {
         crate::cases::verify(&node.cases, log)?;
+    }
+    if !node.test_files.is_empty() {
+        crate::test_files::verify(&node.test_files, log)?;
     }
     let mut out = Map::new();
     for line in log.lines().filter_map(|l| l.strip_prefix("GROVE_FIELD ")) {

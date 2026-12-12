@@ -15,6 +15,7 @@ import time
 
 from benchmark import cases
 from cases import passed_names
+from files import select_args, verify_files
 from m1 import BINARY
 
 
@@ -152,7 +153,7 @@ def check(root, repo, inputs, full, workspace):
                               (proof,)).fetchall() == [(fingerprint, "passed", 1)]
             print("Verified named compiler proof", status.strip(), flush=True)
 
-            def changed_bundle(directory, profile):
+            def changed_bundle(directory, profile, *selection):
                 # Preserve the lookup key but replace the archived content and
                 # trailer together, so the qualification digest must catch it.
                 original = root / "staged"
@@ -163,16 +164,19 @@ def check(root, repo, inputs, full, workspace):
                     digest = hashlib.sha256(data).hexdigest().encode()
                     for archive in original.glob("*.bundle"):
                         (directory / archive.name).write_bytes(data + archive.stem.encode() + digest)
-                    assert "qualify again" in cli("run", profile, *named[2:], ok=False)
+                    assert "qualify again" in cli("run", profile, *selection, *named[2:], ok=False)
                 finally:
                     shutil.rmtree(directory)
                     original.rename(directory)
 
+            chosen = ["test/architecture-formatting.test.ts", "test/runtime-option-identities.test.ts"]
+            test_args = select_args(chosen)
             changed_bundle(files / "rust", "rust-js-compiler")
             if not workspace:
                 for profile in ["rust-js-types", "rust-js-check"]:
                     assert "qualify again" in cli("run", profile, *named[2:], ok=False)
                 assert "qualify again" in cli("run", "rust-js-cases", "--case", "adapter_drops.rs", *named[2:], ok=False)
+                assert "qualify again" in cli("run", "rust-js-tests", *test_args, *named[2:], ok=False)
                 print("Verified compiler-only capabilities and changed vendor refusal", flush=True)
             if workspace:
                 check_id, = db.execute("select workspace from workers").fetchone()
@@ -191,6 +195,10 @@ def check(root, repo, inputs, full, workspace):
                 assert passed_names(report) == expected
                 clean()
                 print("Verified named corpus shard", expected, flush=True)
+                changed_bundle(files / "js", "rust-js-tests", *test_args)
+                report = connect("run", "rust-js-tests", *test_args, *named[2:])
+                print("Verified named test files", verify_files(report, chosen), flush=True)
+                clean()
             assert "another certificate" in cli(*qualify[:-1], other.with_suffix(".der"), ok=False)
             assert "invalid public DER" in cli(*qualify[:-1], invalid, ok=False)
             assert status == cli("runners")

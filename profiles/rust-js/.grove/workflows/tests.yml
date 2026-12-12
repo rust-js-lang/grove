@@ -1,0 +1,25 @@
+version: 1
+jobs:
+  tests:
+    runs-on: [linux, arm64]
+    timeout-seconds: 3600
+    steps:
+      - uses: ./.grove/actions/build-workspace
+      - run: |
+          export RUST_JS_COMPILER="$PWD/target/debug/rust-js"
+          set -- /sys/class/net/*
+          test "$#" -eq 1 && test "$1" = /sys/class/net/lo || exit 1
+          ifconfig lo 127.0.0.1 netmask 255.0.0.0 up
+          mkdir -p /etc
+          echo '127.0.0.1 localhost' >/etc/hosts
+          echo "Verified loopback-only guest"
+          test -s /grove/test-files
+          failed=0
+          while IFS= read -r file; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            echo "GROVE_TEST_BEGIN $file"
+            bun test --timeout=60000 "./$file" </dev/null >/grove/results 2>&1 || failed=1
+            cat /grove/results
+            echo "GROVE_TEST_END $file"
+          done </grove/test-files
+          exit "$failed"

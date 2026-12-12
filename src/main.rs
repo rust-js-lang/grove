@@ -15,6 +15,7 @@ mod report;
 mod runner;
 mod script;
 mod source;
+mod test_files;
 mod transport;
 mod wire;
 use anyhow::{Context, Result, ensure};
@@ -55,7 +56,7 @@ fn cli() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-tests --file NAME.test.ts ... [--runner NAME IP:PORT]\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -108,6 +109,7 @@ fn cli() -> Result<()> {
         Some("rust-js-types") => Some("types"),
         Some("rust-js-check") => Some("development"),
         Some("rust-js-cases") => Some("cases"),
+        Some("rust-js-tests") => Some("tests"),
         _ => None,
     };
     let sha = if qualify.is_none() && matches!(command.as_str(), "run" | "stage" | "plan") {
@@ -115,6 +117,12 @@ fn cli() -> Result<()> {
     } else {
         None
     };
+    let mut tests = test_files::Selection::default();
+    if matches!(command.as_str(), "run" | "plan") && builtin == Some("tests") {
+        while args.next_if(|s| s == "--file").is_some() {
+            tests.add(&args.next().context("missing test file")?)?;
+        }
+    }
     let mut cases = cases::Selection::default();
     if matches!(command.as_str(), "run" | "plan") && builtin == Some("cases") {
         while let Some(flag) = args.next_if(|s| matches!(s.as_str(), "--case" | "--shard")) {
@@ -190,12 +198,16 @@ fn cli() -> Result<()> {
         let name = builtin.or(arg.as_deref()).unwrap_or("check");
         let src = source::Source::capture(builtin.is_some(), slot, sha.as_deref())?;
         let mut graph = plan::compile(&src.files, name)?;
-        if builtin == Some("cases") && command != "stage" {
+        if matches!(builtin, Some("tests" | "cases")) && command != "stage" {
             ensure!(
                 graph.len() == 1 && graph[0].rust && graph[0].javascript,
-                "invalid corpus plan"
+                "invalid workspace selection plan"
             );
-            graph[0].cases = cases.resolve(&src.tar)?;
+            if builtin == Some("tests") {
+                graph[0].test_files = tests.resolve(&src.tar)?;
+            } else {
+                graph[0].cases = cases.resolve(&src.tar)?;
+            }
         }
         Ok((src, graph))
     };
@@ -245,7 +257,7 @@ fn cli() -> Result<()> {
         "stage"
             if matches!(
                 builtin,
-                Some("compiler" | "types" | "development" | "cases")
+                Some("compiler" | "types" | "development" | "cases" | "tests")
             ) => {}
         _ => anyhow::bail!("invalid invocation, see grove --help"),
     }
@@ -337,7 +349,7 @@ fn cli() -> Result<()> {
             .any(|n| n.javascript)
             .then(|| javascript::bundle(&root, &src))
             .transpose()?;
-        let pack = matches!(builtin, Some("development" | "cases"))
+        let pack = matches!(builtin, Some("development" | "cases" | "tests"))
             .then(|| src.pack(&slot))
             .transpose()?;
         let qualification_inputs = if named.is_some() || qualify.is_some() {

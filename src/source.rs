@@ -164,8 +164,16 @@ impl Source {
         for e in tar::Archive::new(tar.as_slice()).entries()? {
             let mut e = e?;
             let path = e.path()?.to_string_lossy().into_owned();
-            if matches!(path.as_str(), "Cargo.lock" | "rust-toolchain.toml") {
+            if matches!(
+                path.as_str(),
+                "Cargo.lock" | "rust-toolchain.toml" | "serde/Cargo.toml" | "serde/Cargo.lock"
+            ) {
                 // Optional compiler metadata is consumed only by a Rust plan.
+                // Keep an invalid serde entry distinguishable from an absent
+                // workspace, even if both inputs are symlinks or malformed.
+                if path.starts_with("serde/") {
+                    files.insert(path.clone(), String::new());
+                }
                 if e.header().entry_type().is_file() {
                     let mut bytes = Vec::new();
                     e.read_to_end(&mut bytes)?;
@@ -189,6 +197,10 @@ impl Source {
         }
         if profile {
             for (name, contents) in [
+                (
+                    ".grove/workflows/tests.yml",
+                    include_str!("../profiles/rust-js/.grove/workflows/tests.yml"),
+                ),
                 (
                     ".grove/workflows/cases.yml",
                     include_str!("../profiles/rust-js/.grove/workflows/cases.yml"),

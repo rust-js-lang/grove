@@ -20,7 +20,23 @@ pub fn pins(data: &str) -> impl Iterator<Item = (&str, &str, &str)> {
 
 pub fn key(src: &Source) -> Result<String> {
     let lock = src.files.get("Cargo.lock").context("missing Cargo.lock")?;
-    Ok(inputs::digest(&serde_json::to_vec(&(lock, GUEST, HOST))?))
+    let serde = match (
+        src.files.get("serde/Cargo.toml"),
+        src.files.get("serde/Cargo.lock"),
+    ) {
+        (Some(manifest), Some(lock)) if !manifest.is_empty() && !lock.is_empty() => {
+            Some((manifest, lock))
+        }
+        (None, None) => None,
+        _ => anyhow::bail!("serde requires regular, nonempty UTF-8 Cargo.toml and Cargo.lock"),
+    };
+    Ok(inputs::digest(&serde_json::to_vec(&(
+        "vendor-v2",
+        lock,
+        serde,
+        GUEST,
+        HOST,
+    ))?))
 }
 
 pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
@@ -59,18 +75,23 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     fs::create_dir(&vendor)?;
     let stdout = tmp.join("cargo.out");
     let stderr = tmp.join("cargo.err");
+    let mut cargo = Command::new(tmp.join("bin/cargo"));
+    cargo
+        .current_dir(&project)
+        .env_clear()
+        .env("HOME", tmp)
+        .env("CARGO_HOME", tmp.join("cargo-home"))
+        // The pinned standard library workspace uses unstable Cargo features.
+        .env("RUSTC_BOOTSTRAP", "1")
+        .env("RUSTC", tmp.join("bin/rustc"))
+        .env("PATH", "/usr/bin:/bin")
+        .args(["vendor", "--locked", "--versioned-dirs", "--sync"])
+        .arg(tmp.join("lib/rustlib/src/rust/library/Cargo.toml"));
+    if src.files.contains_key("serde/Cargo.toml") {
+        cargo.args(["--sync", "serde/Cargo.toml"]);
+    }
     let status = crate::provision::run(
-        Command::new(tmp.join("bin/cargo"))
-            .current_dir(&project)
-            .env_clear()
-            .env("HOME", tmp)
-            .env("CARGO_HOME", tmp.join("cargo-home"))
-            // The pinned standard library workspace uses unstable Cargo features.
-            .env("RUSTC_BOOTSTRAP", "1")
-            .env("RUSTC", tmp.join("bin/rustc"))
-            .env("PATH", "/usr/bin:/bin")
-            .args(["vendor", "--locked", "--versioned-dirs", "--sync"])
-            .arg(tmp.join("lib/rustlib/src/rust/library/Cargo.toml"))
+        cargo
             .arg("../vendor/crates")
             .stdout(fs::File::create_new(&stdout)?)
             .stderr(fs::File::create_new(&stderr)?),
@@ -80,6 +101,14 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
         "cargo vendor: {}",
         String::from_utf8_lossy(&fs::read(stderr)?)
     );
+    for file in ["Cargo.lock", "serde/Cargo.lock"] {
+        if let Some(expected) = src.files.get(file) {
+            ensure!(
+                fs::read(project.join(file))? == expected.as_bytes(),
+                "cargo vendor changed {file}"
+            );
+        }
+    }
     let config = fs::read_to_string(stdout)?;
     ensure!(
         config.contains("directory = \"../vendor/crates\""),
@@ -148,6 +177,30 @@ mod tests {
             fs::read(root.join("one.tar")).unwrap(),
             fs::read(root.join("two.tar")).unwrap()
         );
+    }
+
+    #[test]
+    fn standalone_serde_inputs_change_the_vendor_key() {
+        let mut src = Source {
+            revision: "abc".into(),
+            tar: vec![],
+            files: [("Cargo.lock".into(), "lock".into())].into(),
+        };
+        let baseline = key(&src).unwrap();
+        src.files.insert("serde/Cargo.lock".into(), "one".into());
+        assert!(key(&src).is_err());
+        src.files
+            .insert("serde/Cargo.toml".into(), "workspace".into());
+        let initial = key(&src).unwrap();
+        assert_ne!(baseline, initial);
+        src.files.insert("serde/Cargo.lock".into(), "two".into());
+        let updated = key(&src).unwrap();
+        assert_ne!(initial, updated);
+        src.files
+            .insert("serde/Cargo.toml".into(), "changed".into());
+        assert_ne!(updated, key(&src).unwrap());
+        src.files.remove("serde/Cargo.lock");
+        assert!(key(&src).is_err());
     }
 
     #[test]

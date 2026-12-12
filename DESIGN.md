@@ -89,6 +89,12 @@ the complete project corpus remain additional gates.
 
 ### Workspace verification
 
+[Targeted Bun files](adr/0021-targeted-bun.md) share the pinned workspace
+build with the combined and corpus checks. Each requested test file has
+a separate Bun invocation in the same guest. The coordinator verifies
+per-file counts and the selected paths against the manifest. Rust staging
+also resolves the standalone serde workspace when present.
+
 The [workspace input design](adr/0013-workspace-inputs.md) supports
 `rust-js-types` for the project typecheck and `rust-js-check` for a
 combined compiler and workspace check. A JavaScript tools step follows

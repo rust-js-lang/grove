@@ -90,7 +90,7 @@ fn validate(name: &str) -> Result<()> {
 }
 
 // Bun may append one duration. Everything else belongs to the title.
-fn title(line: &str) -> &str {
+pub(crate) fn title(line: &str) -> &str {
     if let Some((name, time)) = line.rsplit_once(" [")
         && let Some(value) = time.strip_suffix("ms]").or_else(|| time.strip_suffix("s]"))
         && value.matches('.').count() <= 1
