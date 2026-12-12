@@ -34,6 +34,7 @@ flowchart TB
     P -->|fast forward| H
 ```
 
+- [Reusable actions and workflows](docs/reuse.md) shows Rust.js setup shared across jobs and checks shared across triggers.
 - [Disposable execution](docs/execution.md) defines cleanup, recovery and optional persistence layers.
 - [Runner setup comparison](docs/research/runner-onboarding.md) defines how to benchmark the proposed flow against GitHub Actions, Takt, GitLab and our cluster.
 - [Joining a runner](docs/runner.md) defines the first milestone and its acceptance tests.

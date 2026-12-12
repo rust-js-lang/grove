@@ -1,0 +1,27 @@
+version: 1
+name: Verify Rust.js
+call:
+  inputs:
+    frozen: {type: boolean, default: true}
+  outputs:
+    compiler:
+      type: string
+      value: ${{ jobs.unit.outputs.compiler }}
+jobs:
+  unit:
+    runs-on: [macos, arm64]
+    outputs:
+      compiler: ${{ steps.setup.outputs.compiler }}
+    steps:
+      - id: setup
+        uses: ./.grove/actions/prepare
+        with:
+          frozen: ${{ inputs.frozen }}
+      - run: cargo test --locked
+  types:
+    runs-on: [macos, arm64]
+    steps:
+      - uses: ./.grove/actions/prepare
+        with:
+          frozen: ${{ inputs.frozen }}
+      - run: bun run typecheck

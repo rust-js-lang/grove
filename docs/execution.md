@@ -20,6 +20,7 @@ forensic erasure of storage media or undoing external network side effects.
 | 1. Workflow | Resolve source revision, OS image, tools and dependencies into an immutable plan | One plan per revision and policy |
 | 2. Optional persistence | Restore and save named caches, publish and retrieve declared artifacts, connect remote build tools | Independent services and retention policies |
 
+The [workflow planner](reuse.md) expands reusable definitions before dispatch.
 Dependencies point down. The executor accepts a plan and bounded input and
 output streams. It has no cache client, cache key logic, artifact retention
 policy or knowledge of Rust.js. Run it with a local test harness supplying

@@ -74,7 +74,8 @@ scheduling decisions. Runners never open the database remotely.
 
 ## From queued work to a verified result
 
-1. The coordinator persists the expected cases and required checks before
+1. The coordinator expands [workflow calls and actions](reuse.md) at the
+   pinned revision before allocating any runner. It persists the expected cases and required checks before
    scheduling. Identify tasks by run, kind and shard. Only trusted,
    versioned job definitions may run. A submitter cannot send shell strings.
 2. An idle runner requests work over its authenticated connection. Filter

@@ -1,0 +1,16 @@
+version: 1
+name: Check main
+"on":
+  push: {branches: [main]}
+jobs:
+  checks:
+    uses: ./.grove/workflows/verify.yml
+    with:
+      frozen: true
+  report:
+    needs: [checks]
+    runs-on: [macos, arm64]
+    steps:
+      - env:
+          COMPILER: ${{ needs.checks.outputs.compiler }}
+        run: printf 'Verified with %s\n' "$COMPILER"

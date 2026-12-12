@@ -1,0 +1,7 @@
+version: 1
+name: Run checks manually
+"on":
+  manual: {}
+jobs:
+  checks:
+    uses: ./.grove/workflows/verify.yml

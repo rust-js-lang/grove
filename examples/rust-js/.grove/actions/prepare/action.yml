@@ -1,0 +1,24 @@
+version: 1
+name: Prepare Rust.js
+inputs:
+  frozen: {type: boolean, default: true}
+outputs:
+  compiler:
+    type: string
+    value: ${{ steps.identify.outputs.compiler }}
+steps:
+  - tools:
+      rust: {from: rust-toolchain.toml}
+      bun: {from: package.json#packageManager}
+  - id: identify
+    run: |
+      compiler="$(rustc --version)"
+      printf 'compiler=%s\n' "$compiler" >> "$GROVE_OUTPUT"
+  - env:
+      FROZEN: ${{ inputs.frozen }}
+    run: |
+      if [ "$FROZEN" = true ]; then
+        bun install --frozen-lockfile
+      else
+        bun install
+      fi
