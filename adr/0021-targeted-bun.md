@@ -21,7 +21,9 @@ Accept explicit top-level .test.ts paths, resolve unique regular files
 in the same committed archive and store the sorted list in the manifest.
 Run each file in a separate Bun process with the project preload, in one
 fresh workspace guest. Require a successful exit and verify each file's
-evidence at the coordinator. Require lo to be the only interface
+evidence at the coordinator. Stream output to the bounded guest console
+so excessive logs terminate the attempt even while a file is running.
+Require lo to be the only interface
 and enable it inside this guest for tests that use a localhost server. Named placement requires workspace eligibility.
 
 Stage the optional serde workspace alongside the root and standard

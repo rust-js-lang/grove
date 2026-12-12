@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 from benchmark import cases, snapshot
 from m1 import Mac
@@ -33,6 +34,30 @@ def verify_files(report, files):
     return counts
 
 
+def overflow(mac, revision, noisy):
+    # Require visibility while Bun is still active and termination before
+    # its final sleep could finish. An unbounded guest file would hide both.
+    with subprocess.Popen([mac.binary, "run", PROFILE, "--sha", revision, "--file", noisy],
+                          cwd=mac.repo, env=mac.env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as proc:
+        try:
+            until = time.monotonic() + 900
+            while True:
+                row = mac.row("select log from attempts order by run desc limit 1")
+                if "streaming-noise" in row[0]:
+                    break
+                assert time.monotonic() < until and proc.poll() is None
+                time.sleep(.1)
+            out = proc.communicate(timeout=30)[0]
+            assert proc.returncode and "console limit exceeded" in out, out[-500:]
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.communicate(timeout=20)
+    assert "console limit exceeded" in mac.verify("error")
+    print("Verified live progress and console cap before Bun finished", flush=True)
+
+
 def fixture(mac, root):
     original = mac.repo
     repo = root / "fixture"
@@ -51,7 +76,20 @@ test.skip("intentionally skipped", () => {});
         (repo / second).write_text("""import {test} from "bun:test";
 test("another file", () => {});
 """)
-        mac.git("add", "-f", first, second)
+        broken = "test/grove-broken.test.ts"
+        noisy = "test/grove-noise.test.ts"
+        (repo / broken).write_text("""import {test} from "bun:test";
+test("deliberate failure", () => { throw Error("fixture"); });
+""")
+        (repo / noisy).write_text("""import {test} from "bun:test";
+test("overflow", async () => {
+  console.log("streaming-noise");
+  await Bun.sleep(5000);
+  for (let i = 0; i < 192; i++) console.log("x".repeat(16384));
+  await Bun.sleep(120000);
+}, 150000);
+""")
+        mac.git("add", "-f", first, second, broken, noisy)
         mac.git("-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
                 "commit", "-qm", "intentional skip")
@@ -74,6 +112,19 @@ test("another file", () => {});
         assert "(pass) another file" in report
         assert "non-passing result" in report or "incomplete test file" in report
         print("Verified a selected skip cannot pass on zero exit", flush=True)
+        mac.repo = original
+        mac.cli("run", "rust-js")
+        assert cases(mac.verify("passed"))
+        mac.repo = repo
+        mac.cli("run", PROFILE, "--sha", revision, *select_args([second, broken]), ok=False, timeout=3750)
+        report = mac.verify("failed")
+        assert report.index("(fail) deliberate failure") < report.index("(pass) another file")
+        print("Verified first failure survives later passing file", flush=True)
+        mac.repo = original
+        mac.cli("run", "rust-js")
+        assert cases(mac.verify("passed"))
+        mac.repo = repo
+        overflow(mac, revision, noisy)
     finally:
         mac.repo = original
     mac.cli("run", "rust-js")

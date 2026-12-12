@@ -135,6 +135,9 @@ grove run rust-js-tests --file diagnostics.test.ts --file test/emission.test.ts
 Restage once after upgrading. The updated Cargo bundle includes the
 separate locked workspace that builds serde for compiler tests. Staging
 this profile also prepares the other Rust.js workspace profiles.
+Bun can generate different executable links on a fresh install even
+with the same lockfile. If the modules digest changes, qualify named
+workers again with `--workspace` before using them for these tests.
 
 Supply one or more committed top-level `test/NAME.test.ts` files.
 Use `--sha` before the first `--file` to pin a revision. Append
@@ -145,6 +148,8 @@ for each file and rejects reported skips, todos, filtering and failures.
 
 Files share a guest for up to one hour with a 2 MiB console limit.
 The guest enables loopback for localhost tests and has no external NIC.
+Bun output streams directly to the bounded console. A test that prints
+its own Bun-style result lines can make verification fail.
 Split larger selections across runs. This command runs the files you
 name. It does not install browsers, infer affected files, or provide a
 full CI verdict. See [targeted test notes](docs/research/targeted-bun.md).
