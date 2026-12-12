@@ -24,6 +24,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0016](0016-runner-pairing.md) | Pair a foreground worker with a one-use invitation | Accepted |
 | [0017](0017-parallel-standalone.md) | Dispatch independent standalone files across selected runners | Accepted |
 | [0018](0018-corpus-selection.md) | Record and verify exact Rust.js corpus membership | Accepted |
+| [0019](0019-workflow-inventory.md) | Inspect committed GitHub Actions definitions before shadow runs | Accepted |
 
 ## Recording a decision
 

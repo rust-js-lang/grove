@@ -3,6 +3,7 @@ mod cases;
 mod compiler;
 mod coordinator;
 mod inputs;
+mod inspect;
 mod javascript;
 mod link;
 mod pair;
@@ -46,9 +47,17 @@ fn cli() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove migrate inspect\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
+    }
+    if command == "migrate" {
+        ensure!(
+            args.next().as_deref() == Some("inspect") && args.next().is_none(),
+            "usage: grove migrate inspect"
+        );
+        runner::signals();
+        return inspect::run();
     }
     if command == "pair" {
         let address = args

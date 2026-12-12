@@ -126,6 +126,35 @@ The worker needs a workspace proof and the usual worker connection.
 The [selection notes](docs/research/corpus-selection.md) describe
 the targeted coverage. Browser tests and changes outside HEAD are excluded.
 
+## Inspect CI coverage
+
+From the project checkout, use a Git supporting `--no-lazy-fetch`.
+
+```sh
+grove migrate inspect
+```
+
+The JSON names the committed revision and excludes uncommitted edits.
+It requires local Git objects. It creates no Grove home, runs no steps and
+needs no GitHub access. Keep the output private because it includes
+workflow configuration. See [the Rust.js inventory](docs/research/workflow-inventory.md).
+
+- `jobs` lists source definitions before matrix expansion. `line` can be
+  null for quoted keys or unusual layouts. Runner labels do not prove
+  architecture. `reads_outputs` lists literal dot-style references and
+  can include mentions in strings. Computed references may be absent.
+- Follow `uses` through `workflows` and `actions`. Inspection covers
+  top-level YAML workflows in .github/workflows and action.yml or
+  action.yaml under .github/actions. References outside these directories
+  appear in `unresolved_local_uses` when local. External actions stay
+  unexpanded. The command does not evaluate expressions or validate the
+  full GitHub schema.
+- `disposition` and `next` suggest work based on Rust.js filenames and
+  job IDs. They confer no approval to execute a job. Shadow execution and
+  comparison remain planned.
+- Limits are 256 definitions, 1 MiB each and 8 MiB total. UTF-8 and
+  regular files are required.
+
 ## Try a second runner process
 
 [Pair a fresh worker](docs/runner-link.md#pair-a-fresh-worker) with

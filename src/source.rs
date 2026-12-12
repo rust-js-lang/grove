@@ -12,7 +12,7 @@ pub struct Source {
 // The Git child inherits the same flock as the supervisor. If SIGKILL
 // interrupts a snapshot, admission and recovery stay blocked until Git
 // closes it. Unlocked plan inspection never reserves a runner.
-fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Result<Vec<u8>> {
     use std::{
         io::Write,
         os::{fd::AsRawFd, unix::process::CommandExt},

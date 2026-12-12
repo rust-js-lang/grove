@@ -694,7 +694,7 @@ only after the checks work independently. See [ADR 0007](adr/0007-incremental-gi
 
 ### Proposed operator experience
 
-From the Rust.js root, after a Grove runner has qualified:
+From the Rust.js root, inspect before qualifying a runner. Shadow and compare remain design targets.
 
 ```sh
 grove migrate inspect
@@ -702,10 +702,14 @@ grove migrate shadow --workflow check.yml --sha HEAD
 grove migrate compare --workflow check.yml --sha HEAD
 ```
 
-These commands are design targets. The first two require no repository
-edits, runner labels, new credentials on workers or switch of Git remotes.
-Resolve HEAD to a commit once and show the SHA. Explain excluded uncommitted
-edits. Report the run ID so comparison can select it after HEAD moves.
+[Inspection](adr/0019-workflow-inventory.md) now reads committed Git blobs
+without initializing a runner. Its JSON lists source jobs and local
+definitions once, with direct references between them. It reports declared
+runner labels. Architecture, dynamic outputs and expanded matrices still
+need evidence. Rust.js guidance is advisory. No definition is marked
+equivalent. Future shadow runs should need no repository edits, runner
+labels, new credentials on workers or switch of Git remotes. Report each
+run ID so comparison can select it after HEAD moves.
 
 1. **Inspect** reads the pinned tree without executing project code. Follow
    nested workflow calls and local actions. Emit one row per source job with
