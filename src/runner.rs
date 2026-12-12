@@ -140,17 +140,47 @@ pub struct Receipt {
     pub cleanup_ms: i64,
 }
 
-pub fn dispatch(root: &Path, runner: String, job: Attempt, cancel: impl Fn() -> bool) -> Receipt {
-    let lease = job.id.to_owned();
-    let result = execute(root, job, cancel);
-    let start = Instant::now();
-    let cleanup = recover(root, Some(&lease));
-    Receipt {
-        runner,
-        lease,
-        result,
-        cleanup,
-        cleanup_ms: start.elapsed().as_millis() as i64,
+// All M1 runners support Linux ARM64. A runner can lack the pinned Bun
+// inputs. Coordinator paths and database handles never enter an assignment.
+pub trait Runner {
+    fn id(&self) -> &str;
+    fn supports(&self, bun: bool) -> bool;
+    fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt;
+    fn reconcile(&self, pending: Option<&str>) -> Result<()>;
+}
+
+pub struct Local<'a> {
+    pub root: &'a Path,
+    pub id: String,
+}
+
+impl Runner for Local<'_> {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn supports(&self, bun: bool) -> bool {
+        inputs::INPUTS.iter().all(|(name, _, _)| {
+            (!bun && !matches!(*name, "kernel" | "base"))
+                || self.root.join("inputs").join(name).is_file()
+        })
+    }
+    fn reconcile(&self, pending: Option<&str>) -> Result<()> {
+        recover(self.root, pending)
+    }
+    fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt {
+        let root = self.root;
+        let runner = self.id.clone();
+        let lease = job.id.to_owned();
+        let result = execute(root, job, cancel);
+        let start = Instant::now();
+        let cleanup = recover(root, Some(&lease));
+        Receipt {
+            runner,
+            lease,
+            result,
+            cleanup,
+            cleanup_ms: start.elapsed().as_millis() as i64,
+        }
     }
 }
 

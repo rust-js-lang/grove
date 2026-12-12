@@ -27,7 +27,15 @@ Local jobs target [linux, arm64]. The planner accepts repository-local calls,
 composite steps, scalar inputs, named outputs, direct dependencies, shell
 steps and a pinned Bun recipe. Definitions run manually. Job timeout defaults
 to 120 seconds. Each retry requires a new run. Results and teardown state
-are stored in SQLite with the [expanded plan and lease receipts](adr/0011-attempt-receipts.md). `grove status ID` inspects a run and `grove cancel ID`
+are stored in SQLite with the [expanded plan and lease receipts](adr/0011-attempt-receipts.md).
+The coordinator selects a compatible runner through the in-process Runner
+interface. Only the local implementation knows the VM staging path. Each
+assignment carries its lease ID, source bytes, guest script, tool selection
+and timeout. Reconciliation clears attempts only for the reporting runner.
+The CLI supplies one local runner and holds one exclusive slot. Tests use
+additional in-process implementations to check placement and stale receipts.
+
+`grove status ID` inspects a run and `grove cancel ID`
 requests cancellation. The sections below include future capabilities such
 as other toolchains, remote runners, scheduling, automatic triggers, GitHub
 translation and publication. The macOS/Rust examples describe those targets.

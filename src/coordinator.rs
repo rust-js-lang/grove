@@ -1,3 +1,4 @@
+use crate::runner::Runner;
 use crate::{inputs, plan::Node, runner, script, source::Source};
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -19,22 +20,28 @@ pub fn open(root: &Path) -> Result<Connection> {
 pub fn identity(c: &Connection) -> Result<String> {
     Ok(c.query_row("SELECT name FROM identity WHERE id=1", [], |r| r.get(0))?)
 }
-pub fn reconcile(root: &Path, c: &Connection) -> Result<()> {
+pub fn reconcile(worker: &dyn Runner, c: &Connection) -> Result<()> {
     let pending = c
         .query_row(
-            "SELECT id FROM attempts WHERE state IN ('running','quarantined')",
-            [],
+            "SELECT id FROM attempts WHERE runner=? AND state IN ('running','quarantined')",
+            [worker.id()],
             |row| row.get::<_, i64>(0),
         )
         .optional()?
         .map(|id| id.to_string());
-    runner::recover(root, pending.as_deref())?;
-    c.execute_batch(
-        "BEGIN IMMEDIATE;
-    UPDATE attempts SET state='interrupted', clean=1 WHERE state IN ('running','quarantined');
-    UPDATE runs SET state='interrupted' WHERE state IN ('running','quarantined');
-    COMMIT;",
+    worker.reconcile(pending.as_deref())?;
+    let tx = c.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE attempts SET state='interrupted', clean=1
+        WHERE runner=? AND state IN ('running','quarantined')",
+        [worker.id()],
     )?;
+    tx.execute(
+        "UPDATE runs SET state='interrupted' WHERE state IN ('running','quarantined')
+        AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.run=runs.id AND clean=0)",
+        [],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 pub fn status(c: &Connection, id: Option<i64>) -> Result<()> {
@@ -54,12 +61,12 @@ pub fn status(c: &Connection, id: Option<i64>) -> Result<()> {
             r.get::<_, String>(2)?
         );
         if id.is_some() {
-            let mut attempts=c.prepare("SELECT job,state,clean,log,prepare_ms,execute_ms,cleanup_ms,id FROM attempts WHERE run=? ORDER BY id")?;
+            let mut attempts=c.prepare("SELECT job,state,clean,log,prepare_ms,execute_ms,cleanup_ms,id,runner FROM attempts WHERE run=? ORDER BY id")?;
             let mut jobs = attempts.query([run])?;
             while let Some(row) = jobs.next()? {
                 let ms = |i: usize| row.get::<_, Option<i64>>(i).map(|n| n.unwrap_or_default());
                 println!(
-                    "{} {} cleanup={} prepare={}ms execute={}ms cleanup={}ms lease={}\n{}",
+                    "{} {} cleanup={} prepare={}ms execute={}ms cleanup={}ms lease={} runner={}\n{}",
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     if row.get::<_, bool>(2)? {
@@ -71,6 +78,7 @@ pub fn status(c: &Connection, id: Option<i64>) -> Result<()> {
                     ms(5)?,
                     ms(6)?,
                     ms(7)?,
+                    row.get::<_, String>(8)?,
                     row.get::<_, String>(3)?
                 );
             }
@@ -97,7 +105,14 @@ fn cancelled(c: &Connection, id: i64) -> bool {
         .unwrap_or(true)
 }
 
-pub fn run(root: &Path, c: &Connection, src: &Source, plan: &[Node]) -> Result<()> {
+pub fn run(workers: &[&dyn Runner], c: &Connection, src: &Source, plan: &[Node]) -> Result<()> {
+    for node in plan.iter().filter(|n| !n.barrier()) {
+        ensure!(
+            workers.iter().any(|w| w.supports(node.bun)),
+            "no eligible Linux ARM64 runner for {}, run grove dev",
+            node.id
+        );
+    }
     let manifest = serde_json::to_vec(&(
         plan,
         inputs::INPUTS,
@@ -114,7 +129,7 @@ pub fn run(root: &Path, c: &Connection, src: &Source, plan: &[Node]) -> Result<(
     tx.execute("INSERT INTO manifests VALUES(?,?)", params![run, manifest])?;
     tx.commit()?;
     println!("#{run} revision={} plan={fingerprint}", src.revision);
-    let outcome = schedule(root, c, run, src, plan);
+    let outcome = schedule(workers, c, run, src, plan);
     let state = match &outcome {
         Ok(s) => *s,
         Err(_) => "quarantined",
@@ -131,7 +146,7 @@ pub fn run(root: &Path, c: &Connection, src: &Source, plan: &[Node]) -> Result<(
 }
 
 fn schedule(
-    root: &Path,
+    workers: &[&dyn Runner],
     c: &Connection,
     run: i64,
     src: &Source,
@@ -161,16 +176,18 @@ fn schedule(
             continue;
         }
         let script = script::render(node, &outputs)?;
-        let worker = identity(c)?;
+        let selected = workers
+            .iter()
+            .find(|w| w.supports(node.bun))
+            .ok_or_else(|| anyhow::anyhow!("runner no longer available"))?;
+        let worker = selected.id();
         let lease = c.query_row(
             "INSERT INTO attempts(run,job,runner,state) VALUES(?,?,?,'running') RETURNING id",
             params![run, node.id, worker],
             |r| r.get::<_, i64>(0),
         )?;
         println!("{} running lease={lease}", node.id);
-        let receipt = runner::dispatch(
-            root,
-            worker.clone(),
+        let receipt = selected.dispatch(
             runner::Attempt {
                 id: &lease.to_string(),
                 source: &src.tar,
@@ -178,7 +195,7 @@ fn schedule(
                 bun: node.bun,
                 timeout: Duration::from_secs(node.timeout),
             },
-            || cancelled(c, run),
+            &|| cancelled(c, run),
         );
         ensure!(
             receipt.runner == worker && receipt.lease == lease.to_string(),
@@ -229,4 +246,87 @@ fn schedule(
         return Ok("cancelled");
     }
     Ok(verdict)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Peer(&'static str, bool, bool);
+    impl Runner for Peer {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn supports(&self, bun: bool) -> bool {
+            !bun || self.1
+        }
+        fn reconcile(&self, _: Option<&str>) -> Result<()> {
+            Ok(())
+        }
+        fn dispatch(&self, job: runner::Attempt, _: &dyn Fn() -> bool) -> runner::Receipt {
+            assert_eq!(job.source, b"snapshot");
+            assert!(job.bun);
+            runner::Receipt {
+                runner: self.id().into(),
+                lease: if self.2 {
+                    "stale".into()
+                } else {
+                    job.id.into()
+                },
+                result: Ok(runner::Outcome {
+                    status: "passed",
+                    log: String::new(),
+                    prepare_ms: 0,
+                    execute_ms: 0,
+                }),
+                cleanup: Ok(()),
+                cleanup_ms: 0,
+            }
+        }
+    }
+
+    #[test]
+    fn same_plan_moves_between_eligible_runners_and_rejects_stale_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path()).unwrap();
+        let src = Source {
+            revision: "abc".into(),
+            tar: b"snapshot".to_vec(),
+            files: Default::default(),
+        };
+        let plan = [Node {
+            id: "check".into(),
+            bun: true,
+            commands: vec![crate::plan::Command {
+                location: "test".into(),
+                run: "bun --version".into(),
+                env: Default::default(),
+                required: vec![],
+            }],
+            ..Default::default()
+        }];
+        let shell = Peer("shell", false, false);
+        let first = Peer("a", true, false);
+        let second = Peer("b", true, false);
+        let stale = Peer("c", true, true);
+        assert!(run(&[&shell], &db, &src, &plan).is_err());
+        run(&[&shell, &first], &db, &src, &plan).unwrap();
+        run(&[&second], &db, &src, &plan).unwrap();
+        assert!(run(&[&stale], &db, &src, &plan).is_err());
+        reconcile(&second, &db).unwrap();
+        let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(DISTINCT digest) FROM runs"), 1);
+        assert_eq!(
+            count("SELECT count(DISTINCT runner) FROM attempts WHERE state='passed' AND clean=1"),
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM attempts WHERE runner='c' AND clean=0"),
+            1
+        );
+        reconcile(&stale, &db).unwrap();
+        assert_eq!(
+            count("SELECT count(*) FROM runs WHERE state='interrupted'"),
+            1
+        );
+    }
 }

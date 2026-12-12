@@ -6,6 +6,7 @@ mod runner;
 mod script;
 mod source;
 use anyhow::{Context, Result, ensure};
+use runner::Runner;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
 
 fn main() -> Result<()> {
@@ -55,18 +56,20 @@ fn main() -> Result<()> {
     }
     let _slot = runner::lock(&root.join("slot.lock"))?;
     runner::signals();
-    coordinator::reconcile(&root, &db)?;
+    let local = runner::Local {
+        root: &root,
+        id: coordinator::identity(&db)?,
+    };
+    coordinator::reconcile(&local, &db)?;
     if let Some((src, graph)) = planned {
-        return coordinator::run(&root, &db, &src, &graph);
+        return coordinator::run(&[&local], &db, &src, &graph);
     }
     if command == "recover" {
         println!("cleanup=verified");
         return Ok(());
     }
     inputs::install(&root.join("inputs"))?;
-    let proof = runner::dispatch(
-        &root,
-        coordinator::identity(&db)?,
+    let proof = local.dispatch(
         runner::Attempt {
             id: "qualification",
             source: &[0; 1024],
@@ -74,7 +77,7 @@ fn main() -> Result<()> {
             bun: true,
             timeout: Duration::from_secs(30),
         },
-        || false,
+        &|| false,
     );
     proof.cleanup?;
     let out = proof.result?;
