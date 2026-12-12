@@ -25,7 +25,7 @@ jobs:
           suite ./test/runtime-option-identities.test.ts ./test/architecture-cleanups.test.ts ./test/architecture-formatting.test.ts ./test/architecture-mir.test.ts
           grep -q 'tests across 4 files' /tmp/suite.log || failed=1
           if grep -Eq '^ +[1-9][0-9]* (skip|todo)' /tmp/suite.log; then failed=1; fi
-          suite ./test/corpus.test.ts -t '^adapter_drops\.rs$'
+          PATH=/grove/native:$PATH LC_ALL=C suite ./test/corpus.test.ts -t '^adapter_drops\.rs$'
           grep -Eq '^\(pass\) adapter_drops\.rs( |$)' /tmp/suite.log || failed=1
           check bun scripts/std-fresh.ts
           check git diff --exit-code HEAD -- crates/rust-js-program/src/runtime/std_sites.js

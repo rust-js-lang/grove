@@ -45,3 +45,7 @@ fd28ec2d3e5d8c6e424d957f4cdbf69c02725c3ac56b19bf7267c02facaaa7ec https://dl-cdn.
 f3eb52694f301f7907b6e25fb5639295fe5ba0726b883296aa0def4f69979508 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/libproc2-4.0.4-r3.apk
 dbc6a9bd1d1899074b60ada4ad7e8d3ce6eaabb5d9e3ff532c27d78c82d38a40 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/utmps-libs-0.1.3.1-r0.apk
 cf56900eea79347e8ccdaccb2917a19dae138d1eb083b4b80f85ea1bd73998be https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/skalibs-libs-2.14.4.0-r0.apk
+1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851 https://snapshot.debian.org/archive/debian/20261212T000000Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb
+0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5 https://snapshot.debian.org/archive/debian/20261212T000000Z/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb
+ff13ef61799ef4a9526a9e9568a8b91311f25f4211ea2ab1dd63028c000b0451 https://snapshot.debian.org/archive/debian/20261212T000000Z/pool/main/g/glibc/libc6-dev_2.41-12+deb13u5_arm64.deb
+c73f62fbe5d837f9807ed9e0076575dd8d3475c79af2b30e3570d328e6713f8f https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-aarch64-unknown-linux-gnu.tar.xz

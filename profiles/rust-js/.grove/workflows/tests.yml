@@ -18,7 +18,12 @@ jobs:
           while IFS= read -r file; do
             test -f "$file" && test ! -L "$file" || exit 1
             echo "GROVE_TEST_BEGIN $file"
-            bun test --timeout=60000 "./$file" </dev/null 2>&1 || failed=1
+            (
+              if test "$file" = test/corpus.test.ts; then
+                export PATH=/grove/native:$PATH LC_ALL=C
+              fi
+              bun test --timeout=60000 "./$file" </dev/null 2>&1
+            ) || failed=1
             echo "GROVE_TEST_END $file"
           done </grove/test-files
           exit "$failed"

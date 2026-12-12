@@ -155,7 +155,10 @@ def proof(root, repo, inputs, selected, revision=None):
     else:
         assert f"Verified {len(names)} corpus cases" in report
         assert passed_names(report) == names
+    assert "Verified ARM64 GNU native execution" in report
+    assert "Node respawn verified" in report and "Native resolver verified" in report
     manifest = json.loads(mac.row("select plan from manifests")[0])
+    assert manifest[0] == json.loads(mac.cli("plan", PROFILE, *pinned, *selected))
     assert manifest[0][0]["cases"] == names
     if "--all" in selected or "--with-controls" in selected:
         assert manifest[0][0]["controls"] == controls
@@ -187,7 +190,10 @@ if __name__ == "__main__":
         root = Path(directory)
         receipts(root)
         selection = ["--shard", args.shard] if args.shard else [
-            "--case", "adapter_drops.rs", "--case", "adapter_size_hints.rs"]
+            "--case", "adapter_drops.rs", "--case", "adapter_size_hints.rs",
+            "--case", "io_error_from_raw_os_error.rs", "--case", "stack_overflow_aborts.rs",
+            "--case", "stack_overflow_caught_aborts.rs", "--case", "stack_overflow_no_drops_aborts.rs",
+            "--case", "stack_overflow_uncaught_aborts.rs", "--case", "address_kept_when_assigned_again.rs"]
         if args.all:
             selection = ["--all"]
         repo = args.repo.resolve()

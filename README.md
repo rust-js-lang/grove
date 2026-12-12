@@ -91,6 +91,13 @@ recovery. Retry when it exits. Grove supports the reviewed
 Rust 1.100.0 manifest at Rust.js `a2ccd87`. A changed toolchain requires
 new pins. See [ADR 0012](adr/0012-offline-compiler.md).
 
+After upgrading to the [GNU comparison target](adr/0023-gnu-native.md),
+restage the Rust profiles you use and requalify named workers. The
+compiler comparison and corpus tests run native programs on ARM64
+glibc. This includes the corpus file in `rust-js-tests` and the workspace
+smoke check. Explicit WASI targets are preserved. Rust.js itself still
+builds on Alpine.
+
 The job builds the workspace offline, runs `test/corpus/adapter_drops.rs`
 natively and runs freshly generated JavaScript with Bun. Both must exit
 successfully, print nonempty stdout and agree on stdout and stderr. The

@@ -74,6 +74,11 @@ of case names and control titles against one unfiltered file receipt.
 Use `--all` for the complete corpus or append `--with-controls` to a
 selection. Repeated controls do not increase case coverage.
 
+Native comparisons in the corpus and compiler proof use an
+[ARM64 GNU Linux target](adr/0023-gnu-native.md). Each Rust guest verifies
+the loader and libraries before use. Explicit WASI targets pass through.
+The compiler and JavaScript tooling continue to run on Alpine.
+
 The [compiler profile](profiles/rust-js/.grove/workflows/compiler.yml)
 uses [offline tool and source provisioning](adr/0012-offline-compiler.md).
 Run `grove stage rust-js-compiler` at a trusted revision before

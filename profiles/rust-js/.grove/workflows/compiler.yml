@@ -13,7 +13,7 @@ jobs:
           echo "Comparing $file"
           mkdir -p node_modules/@rust-js
           ln -s /work/std node_modules/@rust-js/std
-          rustc --edition=2024 -Coverflow-checks=off -Cstrip=debuginfo "$file" -o /tmp/native
+          PATH=/grove/native:$PATH LC_ALL=C rustc --edition=2024 -Coverflow-checks=off -Cstrip=debuginfo "$file" -o /tmp/native
           rm -f actual.js
           target/debug/rust-js "$file" -o actual.js -- --crate-type bin --edition=2024
           test -f actual.js && test ! -L actual.js && test -s actual.js || exit 1

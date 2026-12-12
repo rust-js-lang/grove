@@ -6,6 +6,7 @@ jobs:
     steps:
       - uses: ./.grove/actions/build-workspace
       - run: |
+          export PATH=/grove/native:$PATH LC_ALL=C
           export RUST_JS_COMPILER="$PWD/target/debug/rust-js"
           case "$GROVE_CORPUS_MODE" in
             all) unset RUST_JS_CASES ;;
