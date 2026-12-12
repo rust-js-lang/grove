@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::RefCell,
     io::{Read, Write},
     sync::{
         Mutex,
@@ -83,7 +82,7 @@ enum Response {
 
 pub struct Remote {
     pub id: String,
-    pub stream: RefCell<crate::transport::Channel>,
+    pub stream: Mutex<crate::transport::Channel>,
     pub bun: bool,
     pub rust: bool,
     pub javascript: bool,
@@ -96,7 +95,10 @@ impl Remote {
         cancel: &dyn Fn() -> bool,
         reply_limit: Duration,
     ) -> Result<Receipt> {
-        let stream = &mut *self.stream.borrow_mut();
+        let stream = &mut *self
+            .stream
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runner channel poisoned"))?;
         stream.sock.transfer();
         let bundles = job.bundles;
         let work = Job {
@@ -213,7 +215,10 @@ impl Remote {
     }
 
     pub fn close(&self) -> Result<()> {
-        let stream = &mut *self.stream.borrow_mut();
+        let stream = &mut *self
+            .stream
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runner channel poisoned"))?;
         stream.sock.exchange();
         send(stream, &Request::Close)
     }
@@ -227,7 +232,10 @@ impl Runner for Remote {
         (!bun || self.bun) && (!rust || self.rust) && (!js || self.javascript)
     }
     fn reconcile(&self, pending: Option<&str>) -> Result<()> {
-        let stream = &mut *self.stream.borrow_mut();
+        let stream = &mut *self
+            .stream
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runner channel poisoned"))?;
         stream.sock.exchange();
         send(stream, &Request::Recover(pending.map(String::from)))?;
         ensure!(
@@ -440,7 +448,7 @@ mod tests {
             let stream = controller.accept(listener.accept()?.0, &worker.certificate)?;
             let remote = Remote {
                 id: "mini".into(),
-                stream: RefCell::new(stream),
+                stream: Mutex::new(stream),
                 bun: true,
                 rust: true,
                 javascript: true,
@@ -549,7 +557,7 @@ mod tests {
                 let stream = controller.accept(listener.accept()?.0, &worker.certificate)?;
                 let remote = Remote {
                     id: "mini".into(),
-                    stream: RefCell::new(stream),
+                    stream: Mutex::new(stream),
                     bun: false,
                     rust: false,
                     javascript: false,

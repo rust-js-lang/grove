@@ -4,7 +4,8 @@ This is the current design for Grove. [Architecture decision records](adr/README
 explain how it evolved. Update this file when the design changes.
 
 **Status** — [M1 validated on one Apple Silicon Mac](docs/m1.md).
-Cluster features, Git hosting and production publishing remain design targets.
+Foreground runner groups are available for the focused standalone files.
+Persistent scheduling, Git hosting and production publishing remain design targets.
 
 Grove should shorten the time from editing Rust.js to finding a wrong answer.
 With an always-on coordinator, a developer can land a change from the MacBook, close the lid and return to
@@ -36,7 +37,12 @@ The CLI defaults to one local runner. An optional
 [one-session link](adr/0014-runner-link.md) selects a worker by certificate
 fingerprint. The worker connects to the coordinator over mutually authenticated
 TLS, verifies inputs in memory and runs the same local VM implementation.
-Each process holds an exclusive slot in its own home. An unresolved remote
+Each process holds an exclusive slot in its own home.
+The [standalone parallel profile](adr/0017-parallel-standalone.md) admits
+two to four explicitly selected slots. The coordinator commits a batch
+of independent leases before dispatch. It retains verified sibling results
+and waits for each missing owner to reconcile. The same four jobs can run
+sequentially in one slot. An unresolved remote
 lease needs that worker's authenticated cleanup acknowledgment. Git
 snapshot commands in run and stage inherit the lock, so a surviving Git
 child delays admission after supervisor loss. The timeout includes image
@@ -242,8 +248,8 @@ The [fresh worker command](docs/runner-link.md#pair-a-fresh-worker)
 implements foreground [pairing](adr/0016-runner-pairing.md) and
 [named qualification](adr/0015-compiler-qualification.md). The manual
 certificate path remains available. Both use one coordinator home and
-explicit dispatch by name. SSH join, persistent services and pool
-scheduling remain design targets.
+explicit dispatch by name. SSH join, persistent services and automatic
+placement remain design targets.
 
 [GitHub Actions is the usability baseline](docs/research/runner-onboarding.md).
 Support two entry points when adding a second or subsequent Mac.

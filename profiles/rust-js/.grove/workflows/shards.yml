@@ -1,0 +1,33 @@
+version: 1
+name: Rust.js standalone test files
+"on":
+  manual: {}
+jobs:
+  runtime-option-identities:
+    runs-on: [linux, arm64]
+    timeout-seconds: 60
+    steps:
+      - uses: ./.grove/actions/standalone
+        with:
+          file: test/runtime-option-identities.test.ts
+  architecture-cleanups:
+    runs-on: [linux, arm64]
+    timeout-seconds: 60
+    steps:
+      - uses: ./.grove/actions/standalone
+        with:
+          file: test/architecture-cleanups.test.ts
+  architecture-formatting:
+    runs-on: [linux, arm64]
+    timeout-seconds: 60
+    steps:
+      - uses: ./.grove/actions/standalone
+        with:
+          file: test/architecture-formatting.test.ts
+  architecture-mir:
+    runs-on: [linux, arm64]
+    timeout-seconds: 60
+    steps:
+      - uses: ./.grove/actions/standalone
+        with:
+          file: test/architecture-mir.test.ts

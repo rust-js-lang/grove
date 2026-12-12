@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-shards --pool IP:PORT [--local] NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -71,9 +71,25 @@ fn main() -> Result<()> {
     };
     let mut named = None;
     let mut invitation = None;
+    let mut pool = None;
     let listen = if matches!(command.as_str(), "run" | "recover") {
         match args.next().as_deref() {
             None => None,
+            Some("--pool") if command == "run" && arg.as_deref() == Some("rust-js-shards") => {
+                let address = args.next().context("missing pool address")?.parse()?;
+                let local = args.next_if(|s| s == "--local").is_some();
+                let names: Vec<_> = args.by_ref().collect();
+                let count = names.len() + usize::from(local);
+                ensure!(
+                    (2..=4).contains(&count),
+                    "select two to four distinct runners"
+                );
+                for name in &names {
+                    qualification::valid_name(name)?;
+                }
+                pool = Some((address, local, names));
+                None
+            }
             Some("--runner") if qualify.is_none() => {
                 named = Some((
                     args.next().context("missing worker name")?,
@@ -103,7 +119,13 @@ fn main() -> Result<()> {
             || named.is_none()
             || matches!(
                 arg.as_deref(),
-                Some("rust-js" | "rust-js-compiler" | "rust-js-types" | "rust-js-check")
+                Some(
+                    "rust-js"
+                        | "rust-js-shards"
+                        | "rust-js-compiler"
+                        | "rust-js-types"
+                        | "rust-js-check"
+                )
             ),
         "named workers require a built-in Rust.js profile"
     );
@@ -117,13 +139,14 @@ fn main() -> Result<()> {
         let name = arg.as_deref().unwrap_or("check");
         let profile = matches!(
             name,
-            "rust-js" | "rust-js-compiler" | "rust-js-types" | "rust-js-check"
+            "rust-js" | "rust-js-shards" | "rust-js-compiler" | "rust-js-types" | "rust-js-check"
         );
         let src = source::Source::capture(profile, slot)?;
         let graph = plan::compile(
             &src.files,
             match name {
                 "rust-js" => "check",
+                "rust-js-shards" => "shards",
                 "rust-js-compiler" => "compiler",
                 "rust-js-types" => "types",
                 "rust-js-check" => "development",
@@ -218,6 +241,43 @@ fn main() -> Result<()> {
             None
         };
         let (src, graph) = resolve(Some(&slot))?;
+        if let Some((addr, with_local, names)) = pool {
+            ensure!(
+                graph.iter().all(|n| n.bun
+                    && !n.rust
+                    && !n.javascript
+                    && n.needs.is_empty()
+                    && n.outputs.is_empty()
+                    && !n.barrier()),
+                "pool needs independent standalone jobs"
+            );
+            ensure!(
+                !with_local || local.supports(true, false, false),
+                "run grove dev for local inputs"
+            );
+            let build = link::build_digest()?;
+            let pins = names
+                .iter()
+                .map(|name| qualification::select(&db, name, &build, None, None))
+                .collect::<Result<Vec<_>>>()?;
+            let remotes = link::pool(&root, addr, pins, &graph)?;
+            let outcome = (|| -> Result<()> {
+                let mut workers: Vec<&dyn Runner> = Vec::new();
+                if with_local {
+                    workers.push(&local);
+                }
+                for worker in &remotes {
+                    coordinator::reconcile(worker, &db)?;
+                    workers.push(worker);
+                }
+                coordinator::run(&workers, &db, &src, &graph, Default::default())?;
+                Ok(())
+            })();
+            for worker in &remotes {
+                let _ = worker.close();
+            }
+            return outcome;
+        }
         let vendor = graph
             .iter()
             .any(|n| n.rust)

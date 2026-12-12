@@ -137,6 +137,14 @@ impl Source {
         if profile {
             for (name, contents) in [
                 (
+                    ".grove/workflows/shards.yml",
+                    include_str!("../profiles/rust-js/.grove/workflows/shards.yml"),
+                ),
+                (
+                    ".grove/actions/standalone/action.yml",
+                    include_str!("../profiles/rust-js/.grove/actions/standalone/action.yml"),
+                ),
+                (
                     ".grove/workflows/development.yml",
                     include_str!("../profiles/rust-js/.grove/workflows/development.yml"),
                 ),

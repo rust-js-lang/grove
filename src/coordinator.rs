@@ -112,6 +112,8 @@ pub fn run(
     plan: &[Node],
     bundles: runner::Bundles,
 ) -> Result<i64> {
+    let ids: BTreeSet<_> = workers.iter().map(|w| w.id()).collect();
+    ensure!(ids.len() == workers.len(), "duplicate runner identity");
     for node in plan.iter().filter(|n| !n.barrier()) {
         ensure!(
             workers
@@ -168,6 +170,9 @@ fn schedule(
     plan: &[Node],
     bundles: runner::Bundles,
 ) -> Result<&'static str> {
+    if workers.len() > 1 {
+        return independent(workers, c, run, src, plan, bundles);
+    }
     let mut outputs = script::Outputs::new();
     let mut failed = BTreeSet::new();
     let mut verdict = "passed";
@@ -230,56 +235,228 @@ fn schedule(
             &|| cancelled(c, run),
         );
         c.busy_timeout(Duration::from_secs(5))?;
-        ensure!(
-            receipt.runner == worker && receipt.lease == lease.to_string(),
-            "mismatched receipt"
-        );
-        let result = receipt.result;
-        if let Err(e) = receipt.cleanup {
-            let detail = match result {
-                Ok(r) => format!("{}\n{}", r.status, r.log),
-                Err(err) => format!("{err:#}"),
-            };
-            c.execute(
-                "UPDATE attempts SET state='quarantined',log=? WHERE id=?",
-                params![format!("{detail}\ncleanup failed: {e:#}"), lease],
-            )?;
-            bail!("cleanup failed: {e:#}");
-        }
-        let clean = receipt.cleanup_ms;
-        let mut out = result.unwrap_or_else(|e| runner::Outcome {
-            status: "error",
-            log: format!("{e:#}"),
-            prepare_ms: 0,
-            execute_ms: 0,
-        });
-        if out.status == "passed" {
-            match script::extract(node, &out.log) {
-                Ok(values) => {
-                    outputs.insert(node.id.clone(), values);
-                }
-                Err(e) => {
-                    out.status = "failed";
-                    out.log.push_str(&e.to_string());
-                }
-            }
-        }
-        ensure!(c.execute("UPDATE attempts SET state=?,clean=1,log=?,prepare_ms=?,execute_ms=?,cleanup_ms=? WHERE id=? AND run=? AND runner=? AND state='running'",
-            params![out.status,out.log,out.prepare_ms as i64,out.execute_ms as i64,clean,lease,run,receipt.runner])?==1,"stale lease");
-        println!(
-            "{}\n{} {} prepare={}ms execute={}ms cleanup={}ms cleanup=verified",
-            out.log, node.id, out.status, out.prepare_ms, out.execute_ms, clean
-        );
-        if out.status == "cancelled" {
+        let status = record(c, run, node, worker, lease, receipt, &mut outputs)?;
+        if status == "cancelled" {
             return Ok("cancelled");
         }
-        if out.status != "passed" {
+        if status != "passed" {
             failed.insert(node.id.clone());
-            verdict = out.status;
+            verdict = status;
         }
     }
     if cancelled(c, run) {
         return Ok("cancelled");
+    }
+    Ok(verdict)
+}
+
+fn record(
+    c: &Connection,
+    run: i64,
+    node: &Node,
+    worker: &str,
+    lease: i64,
+    receipt: runner::Receipt,
+    outputs: &mut script::Outputs,
+) -> Result<&'static str> {
+    ensure!(
+        receipt.runner == worker && receipt.lease == lease.to_string(),
+        "mismatched receipt"
+    );
+    let result = receipt.result;
+    if let Err(e) = receipt.cleanup {
+        let detail = match result {
+            Ok(r) => format!("{}\n{}", r.status, r.log),
+            Err(err) => format!("{err:#}"),
+        };
+        c.execute(
+            "UPDATE attempts SET state='quarantined',log=? WHERE id=?",
+            params![format!("{detail}\ncleanup failed: {e:#}"), lease],
+        )?;
+        bail!("cleanup failed: {e:#}");
+    }
+    let clean = receipt.cleanup_ms;
+    let mut out = result.unwrap_or_else(|e| runner::Outcome {
+        status: "error",
+        log: format!("{e:#}"),
+        prepare_ms: 0,
+        execute_ms: 0,
+    });
+    if out.status == "passed" {
+        match script::extract(node, &out.log) {
+            Ok(values) => {
+                outputs.insert(node.id.clone(), values);
+            }
+            Err(e) => {
+                out.status = "failed";
+                out.log.push_str(&e.to_string());
+            }
+        }
+    }
+    ensure!(c.execute("UPDATE attempts SET state=?,clean=1,log=?,prepare_ms=?,execute_ms=?,cleanup_ms=? WHERE id=? AND run=? AND runner=? AND state='running'",
+            params![out.status,out.log,out.prepare_ms as i64,out.execute_ms as i64,clean,lease,run,receipt.runner])?==1,"stale lease");
+    println!(
+        "{}\n{} {} prepare={}ms execute={}ms cleanup={}ms cleanup=verified",
+        out.log, node.id, out.status, out.prepare_ms, out.execute_ms, clean
+    );
+    Ok(out.status)
+}
+
+struct Assignment<'a> {
+    node: &'a Node,
+    worker: &'a dyn Runner,
+    script: String,
+    lease: i64,
+}
+
+// Pool admission is limited to independent jobs. Keep dependency and
+// output handling on the serial path until placement supports a full DAG.
+fn independent(
+    workers: &[&dyn Runner],
+    c: &Connection,
+    run: i64,
+    src: &Source,
+    plan: &[Node],
+    bundles: runner::Bundles,
+) -> Result<&'static str> {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+
+    ensure!(
+        plan.iter()
+            .all(|n| !n.barrier() && n.needs.is_empty() && n.outputs.is_empty()),
+        "pool requires independent jobs"
+    );
+    let mut verdict = "passed";
+    let mut remaining = plan;
+    while !remaining.is_empty() {
+        if cancelled(c, run) {
+            return Ok("cancelled");
+        }
+        // A committed batch is the crash boundary. Even an assignment
+        // lost before delivery must be reconciled by its selected owner.
+        let tx = c.unchecked_transaction()?;
+        let mut jobs: Vec<Assignment> = Vec::new();
+        for node in remaining {
+            let Some(&worker) = workers.iter().find(|w| {
+                w.supports(node.bun, node.rust, node.javascript)
+                    && !jobs.iter().any(|j| j.worker.id() == w.id())
+            }) else {
+                break;
+            };
+            let script = script::render(node, &script::Outputs::new())?;
+            let lease = tx.query_row(
+                "INSERT INTO attempts(run,job,runner,state) VALUES(?,?,?,'running') RETURNING id",
+                params![run, node.id, worker.id()],
+                |r| r.get::<_, i64>(0),
+            )?;
+            jobs.push(Assignment {
+                node,
+                worker,
+                script,
+                lease,
+            });
+        }
+        ensure!(!jobs.is_empty(), "runner no longer available");
+        tx.commit()?;
+        remaining = &remaining[jobs.len()..];
+        let stopped = AtomicBool::new(cancelled(c, run));
+        let logs: Vec<_> = jobs.iter().map(|_| Mutex::new(None::<String>)).collect();
+        c.busy_timeout(Duration::ZERO)?;
+        let receipts = thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (job, log) in jobs.iter().zip(&logs) {
+                println!(
+                    "{} running lease={} runner={}",
+                    job.node.id,
+                    job.lease,
+                    job.worker.id()
+                );
+                let stop = &stopped;
+                handles.push(scope.spawn(move || {
+                    let receipt = job.worker.dispatch(
+                        runner::Attempt {
+                            id: &job.lease.to_string(),
+                            progress: &|text| {
+                                if let Ok(mut buffer) = log.try_lock() {
+                                    *buffer = Some(text.to_owned());
+                                }
+                            },
+                            source: &src.tar,
+                            script: &job.script,
+                            bun: job.node.bun,
+                            bundles: runner::Bundles {
+                                git: bundles.git,
+                                vendor: bundles.vendor.filter(|_| job.node.rust),
+                                modules: bundles.modules.filter(|_| job.node.javascript),
+                            },
+                            timeout: Duration::from_secs(job.node.timeout),
+                        },
+                        &|| stop.load(Ordering::Relaxed) || runner::STOP.load(Ordering::Relaxed),
+                    );
+                    if receipt.cleanup.is_err()
+                        || receipt
+                            .result
+                            .as_ref()
+                            .is_ok_and(|o| o.status == "cancelled")
+                    {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    receipt
+                }));
+            }
+            // Only this thread touches SQLite. Each slot retains at most
+            // one provisional console, and the final receipt is authoritative.
+            while handles.iter().any(|h| !h.is_finished()) {
+                if cancelled(c, run) {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                for (job, log) in jobs.iter().zip(&logs) {
+                    let text = log.lock().unwrap().take();
+                    if let Some(text) = text {
+                        let _ = c.execute(
+                            "UPDATE attempts SET log=? WHERE id=? AND state='running'",
+                            params![text, job.lease],
+                        );
+                    }
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().map_err(|_| anyhow::anyhow!("dispatch panicked")))
+                .collect::<Vec<_>>()
+        });
+        c.busy_timeout(Duration::from_secs(5))?;
+        // Always check and persist sibling receipts, including when
+        // another slot has already failed verification or lost its link.
+        let mut fault = None;
+        for (job, delivery) in jobs.iter().zip(receipts) {
+            match delivery.and_then(|receipt| {
+                record(
+                    c,
+                    run,
+                    job.node,
+                    job.worker.id(),
+                    job.lease,
+                    receipt,
+                    &mut script::Outputs::new(),
+                )
+            }) {
+                Err(e) => {
+                    fault.get_or_insert(e);
+                }
+                Ok("passed") => (),
+                Ok(other) => verdict = other,
+            }
+        }
+        if let Some(e) = fault {
+            return Err(e);
+        }
+        if stopped.load(Ordering::Relaxed) {
+            return Ok("cancelled");
+        }
     }
     Ok(verdict)
 }
@@ -364,5 +541,91 @@ mod tests {
             count("SELECT count(*) FROM runs WHERE state='interrupted'"),
             1
         );
+    }
+    struct Parallel<'a> {
+        id: &'static str,
+        active: &'a std::sync::atomic::AtomicUsize,
+        stale: bool,
+    }
+    impl Runner for Parallel<'_> {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn supports(&self, _: bool, _: bool, _: bool) -> bool {
+            true
+        }
+        fn reconcile(&self, _: Option<&str>) -> Result<()> {
+            Ok(())
+        }
+        fn dispatch(&self, job: runner::Attempt, _: &dyn Fn() -> bool) -> runner::Receipt {
+            let start = std::time::Instant::now();
+            self.active.fetch_add(1, Ordering::SeqCst);
+            while self.active.load(Ordering::SeqCst) < 2 {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (job.progress)(self.id);
+            Peer(self.id, true, self.stale).dispatch(job, &|| false)
+        }
+    }
+
+    #[test]
+    fn overlapping_attempts_record_healthy_siblings_and_fence_lost_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(dir.path())?;
+        let src = Source {
+            revision: "abc".into(),
+            tar: b"snapshot".to_vec(),
+            files: Default::default(),
+        };
+        let plan: Vec<_> = ["one", "two", "three"]
+            .into_iter()
+            .map(|id| Node {
+                id: id.into(),
+                bun: true,
+                commands: vec![crate::plan::Command {
+                    location: id.into(),
+                    run: "true".into(),
+                    env: Default::default(),
+                    required: vec![],
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let active = std::sync::atomic::AtomicUsize::new(0);
+        let first = Parallel {
+            id: "a",
+            active: &active,
+            stale: true,
+        };
+        let second = Parallel {
+            id: "b",
+            active: &active,
+            stale: false,
+        };
+        let schedule = |workers: &[&dyn Runner]| run(workers, &db, &src, &plan, Default::default());
+        assert!(schedule(&[&first, &first]).is_err());
+        assert_eq!(active.load(Ordering::Relaxed), 0);
+        assert!(schedule(&[&first, &second]).is_err());
+        assert_eq!(active.load(Ordering::Relaxed), 2);
+        let states = || -> Result<String> {
+            Ok(db.query_row(
+                "SELECT group_concat(runner||clean,'') FROM (select * from attempts order by id)",
+                [],
+                |r| r.get(0),
+            )?)
+        };
+        assert_eq!(states()?, "a0b1");
+        reconcile(&second, &db)?;
+        assert_eq!(states()?, "a0b1");
+        reconcile(&first, &db)?;
+        assert_eq!(states()?, "a1b1");
+        let healthy = Parallel {
+            stale: false,
+            ..first
+        };
+        schedule(&[&healthy, &second])?;
+        assert_eq!(states()?, "a1b1a1b1a1");
+        Ok(())
     }
 }

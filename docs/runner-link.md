@@ -93,7 +93,7 @@ Transfer time and memory use grow with the staged inputs. The worker allows
 
 The loopback test cannot validate a Mini's virtualization entitlement,
 capacity, firewall, sleep behavior or restart policy. SSH enrollment,
-persistent service and scheduling across a pool remain future work.
+persistent service and automatic scheduling remain future work.
 
 ## Qualify and reuse a name
 
@@ -218,3 +218,62 @@ Run the isolated loopback proof from Grove with staged workspace inputs.
 ```sh
 python3 -B tests/pair.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs" --workspace
 ```
+
+## Run the focused files in parallel
+
+Use a trusted Rust.js checkout. Each worker must already have a compiler
+proof from the current signed Grove build. Run `grove runners` on the
+controller. Resolve outstanding leases with their matching binaries
+before upgrading. A worker with pending work cannot be paired again until
+it recovers. After an upgrade, pair and qualify each worker again.
+
+Start the controller with a reachable private address and two worker
+names. Replace the example IP on all machines.
+
+```sh
+grove run rust-js-shards --pool 192.168.1.10:47731 mini-01 mini-02
+```
+
+Within 40 seconds of the listening message, run the following on each
+paired worker with the path printed during installation.
+
+```sh
+"$worker" worker 192.168.1.10:47731
+```
+
+For manual certificates, append the controller DER path as usual.
+Leave all terminals open. The controller checks the selected public keys
+and signed build digests before sending inputs. Repeated names, unknown
+keys, retired workers and mismatched builds stop admission. The controller
+does not substitute another runner.
+
+To use the MacBook and a single Mini, run `grove dev` first on the
+controller, then start the following command and connect the named Mini.
+
+```sh
+grove run rust-js-shards --pool 192.168.1.10:47731 --local mini-01
+```
+
+Choose two to four slots in total. Each slot owns one job per batch.
+With two slots the plan runs in two batches. The local slot comes first
+when requested. Remote slots follow command-line order regardless of
+connection order. Each file runs in a separate offline guest. More
+boots and transfers may cost more time than one focused invocation.
+
+Use `grove status ID` to inspect every job and its owner. Cancellation and
+uncertain cleanup stop new batches. A lost controller may leave several
+outstanding leases. Run `grove recover` for local work and reconnect
+each affected worker in turn with `grove recover --runner NAME IP:PORT`.
+An intermediate recovery can report pending remote teardown even after
+its own worker has cleaned up. Wait for the final verified result.
+Interrupted plans require an explicit rerun.
+
+To run all four jobs sequentially on this Mac, omit the pool entirely.
+
+```sh
+grove run rust-js-shards
+```
+
+The pool currently handles only this independent, standalone profile.
+Use `grove run rust-js` for the same focused suite in a single guest.
+Existing profiles keep their single-runner behavior.

@@ -10,11 +10,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use std::{
-    cell::RefCell,
     io::Write,
     net::{SocketAddr, TcpListener, TcpStream},
     path::Path,
-    sync::atomic::Ordering,
+    sync::{Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -131,17 +130,104 @@ pub fn listen(
     assign(root, pin, stream, plan)
 }
 
+// Admit exactly the selected keys on one port in any arrival order.
+// Authenticate the entire group before handing out tool or source bytes.
+pub fn pool(
+    root: &Path,
+    address: SocketAddr,
+    pins: Vec<Vec<u8>>,
+    plan: &[crate::plan::Node],
+) -> Result<Vec<Remote>> {
+    let identity = keys(root)?;
+    let mut unique = std::collections::BTreeSet::new();
+    ensure!(
+        pins.iter()
+            .all(|p| p != &identity.certificate && unique.insert(p)),
+        "duplicate or self runner"
+    );
+    let listener = TcpListener::bind(address)?;
+    listener.set_nonblocking(true)?;
+    eprintln!(
+        "Listening on {} for {} workers",
+        listener.local_addr()?,
+        pins.len()
+    );
+    let mut pending: Vec<_> = pins.iter().enumerate().collect();
+    let mut connected = Vec::new();
+    let start = Instant::now();
+    while !pending.is_empty() {
+        ensure!(!runner::STOP.load(Ordering::Relaxed), "pool cancelled");
+        ensure!(
+            start.elapsed() < Duration::from_secs(40),
+            "pool admission timed out"
+        );
+        match listener.accept() {
+            Ok((socket, _)) => {
+                let allowed: Vec<_> = pending.iter().map(|(_, cert)| cert.as_slice()).collect();
+                let (channel, index) = identity.accept_one_of(socket, &allowed)?;
+                let (pos, pin) = pending.remove(index);
+                connected.push((pos, pin, channel));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(40))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    drop(listener);
+    connected.sort_by_key(|(pos, _, _)| *pos);
+    let build = build_digest()?;
+    for (_, _, stream) in &mut connected {
+        stream
+            .sock
+            .until(Instant::now() + Duration::from_secs(10), true);
+        matching_build(stream, &build)?;
+    }
+    // A slow recipient must not prevent another from beginning its
+    // bounded transfer, and no peer is sent data before all builds match.
+    std::thread::scope(|scope| {
+        let uploads: Vec<_> = connected
+            .into_iter()
+            .map(|(_, pin, stream)| {
+                scope.spawn(move || prepare(root, pin.clone(), stream, Some(plan)))
+            })
+            .collect();
+        uploads
+            .into_iter()
+            .map(|upload| {
+                upload
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("input upload panicked"))?
+            })
+            .collect()
+    })
+}
+
+fn matching_build(stream: &mut crate::transport::Channel, build: &str) -> Result<()> {
+    let version: String = wire::receive_bounded(stream, 128)?;
+    ensure!(
+        version == build,
+        "Grove builds differ, install the same signed binary on both peers"
+    );
+    Ok(())
+}
+
 pub fn assign(
     root: &Path,
     pin: Vec<u8>,
     mut stream: crate::transport::Channel,
     plan: Option<&[crate::plan::Node]>,
 ) -> Result<Remote> {
-    let version: String = wire::receive(&mut stream)?;
-    ensure!(
-        version == build_digest()?,
-        "Grove builds differ, install the same signed binary on both peers"
-    );
+    matching_build(&mut stream, &build_digest()?)?;
+    prepare(root, pin, stream, plan)
+}
+
+fn prepare(
+    root: &Path,
+    pin: Vec<u8>,
+    mut stream: crate::transport::Channel,
+    plan: Option<&[crate::plan::Node]>,
+) -> Result<Remote> {
     stream.sock.transfer();
     let tools = plan.map(|nodes| {
         (
@@ -168,7 +254,7 @@ pub fn assign(
     }
     Ok(Remote {
         id: inputs::digest(&pin),
-        stream: RefCell::new(stream),
+        stream: Mutex::new(stream),
         bun,
         rust,
         javascript: js,

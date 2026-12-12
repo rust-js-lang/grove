@@ -3,7 +3,7 @@
 Grove runs trusted Git revisions in disposable Linux ARM64 VMs on an
 Apple Silicon Mac. One signed Rust executable contains the CLI, coordinator,
 runner and VM helper. The coordinator activates on demand and keeps history
-in SQLite. The Mac runs one job at a time.
+in SQLite. Each runner owns at most one active guest.
 
 ## Try Rust.js
 
@@ -116,6 +116,20 @@ to require a verified compiler result from that key before using
 `grove run rust-js --runner NAME IP:PORT`. Use `grove runners` to inspect
 proofs and `grove status ID` to see the selected revision and receipt.
 
+## Use more than one runner
+
+[Run the four focused files in parallel](docs/runner-link.md#run-the-focused-files-in-parallel)
+with qualified workers. The controller listens on a private IP. Start
+each worker in its own terminal. Add `--local` before the names to include
+the controller as a runner.
+
+```sh
+grove run rust-js-shards --pool 192.168.1.10:47731 mini-01 mini-02
+```
+
+Use `grove run rust-js-shards` to run the same plan sequentially on the
+MacBook. The pool is opt-in and only supports these four independent jobs.
+
 ## Inspect or stop work
 
 - `grove status` lists recent runs. `grove status ID` includes the revision,
@@ -160,6 +174,7 @@ cargo test --locked
 ./build.sh
 python3 -B tests/m1.py
 python3 -B tests/benchmark.py ../rust-js
+python3 -B tests/pool.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs"
 python3 -B tests/link.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs"
 python3 -B tests/compiler.py ../rust-js
 python3 -B tests/typecheck.py ../rust-js

@@ -1,0 +1,17 @@
+version: 1
+inputs:
+  file: {type: string, required: true}
+steps:
+  - uses: ./.grove/actions/prepare
+  - env:
+      FILE: ${{ inputs.file }}
+    run: |
+      test -s "$FILE"
+      status=0
+      bun test --config=/grove/isolated.toml "./$FILE" >/grove/results 2>&1 || status=$?
+      cat /grove/results
+      test "$status" = 0
+      grep -Fxq "$FILE:" /grove/results
+      grep -Eq '^Ran [1-9][0-9]* tests? across 1 files?[.]' /grove/results
+      grep -Eq '^ +0 fail$' /grove/results
+      if grep -Eq '^ +[1-9][0-9]* (skip|todo)' /grove/results; then exit 1; fi

@@ -156,3 +156,32 @@ fn workspace_requires_pinned_bun_before_a_single_install() {
         assert!(compile(&files, "check").is_err());
     }
 }
+
+#[test]
+fn standalone_shards_cover_the_focused_suite_once() {
+    let mut files = files();
+    files.insert(
+        ".grove/workflows/shards.yml".into(),
+        include_str!("../profiles/rust-js/.grove/workflows/shards.yml").into(),
+    );
+    files.insert(
+        ".grove/actions/standalone/action.yml".into(),
+        include_str!("../profiles/rust-js/.grove/actions/standalone/action.yml").into(),
+    );
+    let baseline = compile(&files, "check").unwrap();
+    let script = crate::script::render(&baseline[0], &Default::default()).unwrap();
+    let shards = compile(&files, "shards").unwrap();
+    assert_eq!(shards.len(), 4);
+    assert_eq!(script.matches(".test.ts").count(), shards.len());
+    for node in &shards {
+        assert!(node.bun && !node.rust && !node.javascript);
+        assert!(!node.barrier() && node.needs.is_empty() && node.outputs.is_empty());
+        let file = format!("test/{}.test.ts", node.id);
+        assert!(script.contains(&file));
+        assert!(
+            crate::script::render(node, &Default::default())
+                .unwrap()
+                .contains(&file)
+        );
+    }
+}

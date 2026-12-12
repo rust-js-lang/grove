@@ -1,0 +1,231 @@
+"""Compare the same standalone Rust.js cases across independent VM owners."""
+import argparse
+from contextlib import ExitStack, closing
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import time
+
+from benchmark import cases
+from m1 import BINARY
+from pair import line
+
+
+def check(root, repo, inputs):
+    binary = root / "grove"
+    shutil.copy2(BINARY, binary)
+    master = "controller"
+    names = ["east", "west"]
+    addr = "127.0.0.1:0"
+    profile = "rust-js-shards"
+    peers = {}
+
+    def checkout():
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, env=env(master))
+
+        return git("rev-parse", "HEAD"), git("remote", "-v"), git("status", "--porcelain=v1", "-z")
+
+    def env(role):
+        return dict(os.environ, GROVE_HOME=str(root / role), GIT_OPTIONAL_LOCKS="0")
+
+    def cli(*args, ok=True):
+        p = subprocess.run([binary, *args], env=env(master), cwd=repo, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        assert (p.returncode == 0) == ok, p.stdout[-800:]
+        return p.stdout
+
+    before_checkout = checkout()
+    revision = before_checkout[0]
+    mismatch = root / "different-build"
+    shutil.copy2(binary, mismatch)
+    subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
+                    "invalid.example.grove-test", mismatch], check=True)
+    for name in [master, *names, "stray"]:
+        cert = root / (name + ".der")
+        with cert.open("xb") as output:
+            subprocess.run([binary, "identity"], env=env(name), stdout=output, check=True)
+        peers[name] = hashlib.sha256(cert.read_bytes()).hexdigest()
+    files = root / master / "inputs"
+    files.mkdir()
+    for filename in ["kernel", "base", "bun", "cpp", "gcc"]:
+        shutil.copy2(inputs / filename, files / filename)
+    shutil.copytree(inputs / "rust", files / "rust")
+
+    def clean(*pending):
+        for name in [master, *names, "stray"]:
+            folder = root / name
+            allowed = {"keys.db", "history.db", "history.db-wal", "history.db-shm",
+                       "slot.lock", "guest.lock"}
+            if name == master:
+                allowed.add("inputs")
+            if name in pending:
+                allowed.update(["attempt", "lease"])
+            assert not {x.name for x in folder.iterdir()} - allowed, list(folder.iterdir())
+            for lock in ["slot.lock", "guest.lock"]:
+                if (folder / lock).exists():
+                    with (folder / lock).open() as f:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert os.fsencode(binary) not in subprocess.check_output(["ps", "-axo", "command="])
+        assert set(x[0] for x in db.execute("select runner from attempts where clean=0")) == {
+            peers[n] for n in pending}
+
+    def connect(args, order, fault=None, active=()):
+        with ExitStack() as stack:
+            def spawn(role, *cmd):
+                exe = mismatch if fault == "version" and role == "west" else binary
+                proc = stack.enter_context(subprocess.Popen([exe, *cmd], cwd=repo, env=env(role),
+                                                           stderr=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                           bufsize=0))
+                stack.callback(lambda: proc.kill() if proc.poll() is None else None)
+                return proc
+            ctl = spawn(master, *args)
+            listening = line(ctl.stderr, 60)
+            assert listening.startswith("Listening on 127.0.0.1:"), listening
+            endpoint = listening.split()[2]
+            workers = [spawn(n, "worker", endpoint, root / "controller.der") for n in order]
+            if active:
+                deadline = time.monotonic() + 20
+                while True:
+                    assert ctl.poll() is None and time.monotonic() < deadline, active
+                    # A held lifetime lock on each owner, sampled twice,
+                    # distinguishes overlap from queued or reserved work.
+                    def live(n):
+                        path = root / n / "guest.lock"
+                        if not path.exists() or not (root / n / "attempt").is_dir():
+                            return False
+                        with path.open() as lock:
+                            try:
+                                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                return True
+                            return False
+                    if all(live(n) for n in [*active, *reversed(active)]):
+                        rows = subprocess.check_output(["ps", "-axo", "ppid=,command="], text=True)
+                        owners = {int(row.split()[0]) for row in rows.splitlines()
+                                  if str(binary) + " __vm " in row}
+                        children = {master: ctl, **dict(zip(order, workers))}
+                        if all(children[n].pid in owners for n in active):
+                            print("Overlapping guests", active, flush=True)
+                            break
+                    time.sleep(.01)
+                run = db.execute("select max(id) from runs").fetchone()[0]
+                if fault == "worker":
+                    workers[0].kill()
+                elif fault == "controller":
+                    ctl.kill()
+                elif fault == "cancel":
+                    cli("cancel", str(run))
+                elif fault == "term":
+                    ctl.send_signal(signal.SIGTERM)
+            report, err = ctl.communicate(timeout=1500)
+            for proc in workers:
+                out, failure = proc.communicate(timeout=30)
+                assert fault or proc.returncode == 0, (out, failure, err)
+            assert (ctl.returncode == 0) == (fault is None), (report[-500:], err)
+            if fault == "partial":
+                assert b"remote teardown pending" in err and b"cleanup=verified" not in report
+            if fault == "version":
+                assert b"Grove builds differ" in err, err
+            return report.decode()
+
+    def membership():
+        run, digest, state, revision_id = db.execute(
+            "select id,digest,state,revision from runs order by id desc").fetchone()
+        assert state == "passed" and revision_id == revision.decode().strip()
+        rows = db.execute("select job,runner,state,clean,log from attempts where run=? order by id",
+                          (run,)).fetchall()
+        assert len(rows) == len({row[0] for row in rows}) == 4
+        found = []
+        for job, _, state, clean_flag, log in rows:
+            assert state == "passed" and clean_flag == 1, (job, log[-600:])
+            path = "test/" + job + ".test.ts"
+            assert path + ":" in log
+            found.extend((path, re.sub(r" \[[0-9.]+ms\]$", "", row[7:]))
+                         for row in log.splitlines() if row.startswith("(pass) "))
+        assert sorted(found) == expected, (sorted(found), expected)
+        clean()
+        print("Verified", run, digest, len(found), "cases", flush=True)
+        return digest, [row[1] for row in rows]
+
+    with closing(sqlite3.connect(root / master / "history.db", isolation_level=None)) as db:
+        peers[master], = db.execute("select name from identity").fetchone()
+        expected = cases(cli("run", "rust-js"))
+        clean()
+        cli("run", profile)
+        fingerprint, owners = membership()
+        assert owners == [peers[master]] * 4
+        for name in names:
+            result = connect(["qualify", name, "--listen", addr, root / (name + ".der")], [name])
+            assert f"qualified {name}" in result
+            clean()
+            print("Verified compiler qualification", name, flush=True)
+
+        pool = ["run", profile, "--pool", addr]
+        assert "duplicate" in cli(*pool, "east", "east", ok=False)
+        assert "unavailable" in cli(*pool, "east", "absent", ok=False)
+        clean()
+        before = db.execute("select count(*) from runs").fetchone()
+        for order, fault in [(["stray"], "pin"), (names, "version")]:
+            connect([*pool, *names], order, fault=fault)
+            assert before == db.execute("select count(*) from runs").fetchone()
+            clean()
+
+        def probe():
+            connect([*pool, *names], names[::-1], active=names)
+            assert membership() == (fingerprint, [peers[n] for n in names] * 2)
+
+        probe()
+        connect([*pool, "--local", "west"], ["west"], active=[master, "west"])
+        assert membership() == (fingerprint, [peers[master], peers["west"]] * 2)
+        for fault in ["cancel", "term", "worker", "controller"]:
+            connect([*pool, *names], names, fault=fault, active=names)
+            run, state = db.execute("select id,state from runs order by id desc").fetchone()
+            assert db.execute("select count(*) from attempts where run=?", (run,)).fetchone() == (2,)
+            if fault in ["cancel", "term"]:
+                assert state == "cancelled", state
+            else:
+                pending = names[:] if fault == "controller" else names[:1]
+                assert state == ("running" if fault == "controller" else "quarantined")
+                for n in pending[:]:
+                    assert "unresolved" in cli("retire", n, ok=False)
+                    connect(["recover", "--runner", n, addr], [n],
+                            fault="partial" if len(pending) > 1 else None)
+                    pending.remove(n)
+                    state, = db.execute("select state from runs where id=?", (run,)).fetchone()
+                    assert (state == "interrupted") == (not pending), state
+                    clean(*pending)
+            clean()
+            print("Verified", fault, "and cleanup", flush=True)
+            probe()
+        connect([*pool, "--local", "west"], ["west"], fault="controller", active=[master, "west"])
+        run, = db.execute("select max(id) from runs").fetchone()
+        assert "remote teardown pending" in cli("recover", ok=False)
+        clean("west")
+        assert db.execute("select state from runs where id=?", (run,)).fetchone() == ("running",)
+        connect(["recover", "--runner", "west", addr], ["west"])
+        clean()
+        assert db.execute("select state from runs where id=?", (run,)).fetchone() == ("interrupted",)
+        print("Verified mixed owner recovery", flush=True)
+        probe()
+        cli("retire", "west")
+        assert "unavailable" in cli(*pool, *names, ok=False)
+        cli("run", profile)
+        assert membership() == (fingerprint, [peers[master]] * 4)
+    assert checkout() == before_checkout
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("inputs", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as temp:
+        check(Path(temp), args.repo.resolve(), args.inputs.resolve())

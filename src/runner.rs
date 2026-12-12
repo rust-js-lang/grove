@@ -151,7 +151,7 @@ pub struct Receipt {
 
 // All M1 runners support Linux ARM64. A runner can lack the pinned Bun
 // inputs. Coordinator paths and database handles never enter an assignment.
-pub trait Runner {
+pub trait Runner: Sync {
     fn id(&self) -> &str;
     fn supports(&self, bun: bool, rust: bool, js: bool) -> bool;
     fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt;

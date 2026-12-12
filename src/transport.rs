@@ -104,9 +104,16 @@ impl Identity {
     }
 
     pub fn accept(&self, socket: TcpStream, worker: &[u8]) -> Result<Channel> {
+        Ok(self.accept_one_of(socket, &[worker])?.0)
+    }
+
+    pub fn accept_one_of(&self, socket: TcpStream, allowed: &[&[u8]]) -> Result<(Channel, usize)> {
+        let mut trust = RootCertStore::empty();
+        for cert in allowed {
+            trust.add(CertificateDer::from(*cert))?;
+        }
         let verifier =
-            WebPkiClientVerifier::builder_with_provider(roots(worker)?.into(), provider())
-                .build()?;
+            WebPkiClientVerifier::builder_with_provider(trust.into(), provider()).build()?;
         let mut config = ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(verifier)
@@ -115,8 +122,11 @@ impl Identity {
         let mut session =
             StreamOwned::new(ServerConnection::new(Arc::new(config))?, configure(socket)?);
         session.conn.complete_io(&mut session.sock)?;
-        verify_peer(&session.conn, worker)?;
-        Ok(session)
+        let index = allowed
+            .iter()
+            .position(|pin| verify_peer(&session.conn, pin).is_ok())
+            .context("unexpected pool certificate or protocol")?;
+        Ok((session, index))
     }
 
     pub fn connect(&self, socket: TcpStream, coordinator: &[u8]) -> Result<WorkerChannel> {
