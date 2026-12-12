@@ -1,0 +1,105 @@
+use super::*;
+fn files() -> Files {
+    [
+        (
+            ".grove/workflows/check.yml",
+            include_str!("../profiles/rust-js/.grove/workflows/check.yml"),
+        ),
+        (
+            ".grove/workflows/verify.yml",
+            include_str!("../profiles/rust-js/.grove/workflows/verify.yml"),
+        ),
+        (
+            ".grove/actions/prepare/action.yml",
+            include_str!("../profiles/rust-js/.grove/actions/prepare/action.yml"),
+        ),
+        ("package.json", r#"{"packageManager":"bun@1.4.5"}"#),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect()
+}
+const CHECK: &str = ".grove/workflows/check.yml";
+const VERIFY: &str = ".grove/workflows/verify.yml";
+const ACTION: &str = ".grove/actions/prepare/action.yml";
+fn reject(path: &str, old: &str, new: &str) {
+    let mut files = files();
+    assert!(files[path].contains(old));
+    files.insert(path.into(), files[path].replace(old, new));
+    assert!(compile(&files, "check").is_err(), "accepted {new}");
+}
+#[test]
+fn action_runs_in_caller_and_call_is_a_barrier() {
+    let plan = compile(&files(), "check").unwrap();
+    assert_eq!(plan.len(), 2);
+    assert!(plan[0].bun);
+    assert_eq!(plan[0].id, "checks/runtime");
+    assert_eq!(plan[0].commands.len(), 3);
+    assert!(plan[1].barrier());
+    assert_eq!(plan[1].needs, ["checks/runtime"]);
+}
+#[test]
+fn reject_ambiguous_or_invalid_input() {
+    reject(CHECK, "suite: focused", "suite: true");
+    reject(CHECK, "suite: focused", "suite: focused\n      extra: 4");
+    reject(
+        CHECK,
+        "suite: focused",
+        "suite: focused\n      suite: duplicate",
+    );
+    reject(CHECK, "suite: focused", "other: true");
+    reject(CHECK, "version: 1", "version: 1\nunknown: true");
+    reject(VERIFY, "[linux, arm64]", "[macos, arm64]");
+    reject("package.json", "1.4.5", "1.4.6");
+    reject(VERIFY, "inputs.suite", "steps.later.outputs.x");
+}
+#[test]
+fn reject_recursion_and_path_escapes() {
+    reject(
+        ACTION,
+        "steps:",
+        "steps:\n  - uses: ./.grove/actions/prepare",
+    );
+    reject(CHECK, "verify.yml", "check.yml");
+    reject(VERIFY, "runtime:", "runtime:\n    needs: [runtime]");
+    reject(CHECK, "verify.yml", "../workflows/verify.yml");
+}
+#[test]
+fn literal_is_shell_data() {
+    let mut f = files();
+    f.insert(
+        CHECK.into(),
+        f[CHECK].replace("focused", r#""I'm $(false)""#),
+    );
+    let plan = compile(&f, "check").unwrap();
+    let script = crate::script::render(&plan[0], &Map::new()).unwrap();
+    assert!(script.contains(r#"SUITE='I'\''m $(false)'"#));
+}
+#[test]
+fn cleanup_quarantines_unknown_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("lease"), "1").unwrap();
+    let attempt = root.join("attempt");
+    std::fs::create_dir(&attempt).unwrap();
+    std::fs::write(attempt.join("foreign"), "preserve").unwrap();
+    assert!(crate::runner::recover(root).is_err());
+    assert!(attempt.join("foreign").exists());
+}
+#[test]
+fn outputs_require_exact_membership() {
+    let mut node = Node::default();
+    node.outputs.insert(
+        "x".into(),
+        Ref {
+            owner: "0".into(),
+            key: "x".into(),
+        },
+    );
+    assert!(crate::script::extract(&node, "").is_err());
+    assert!(crate::script::extract(&node, "GROVE_FIELD x=one\nGROVE_FIELD x=two").is_err());
+    assert_eq!(
+        crate::script::extract(&node, "GROVE_FIELD x=a=b").unwrap()["x"],
+        "a=b"
+    );
+}

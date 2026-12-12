@@ -1,0 +1,9 @@
+version: 1
+name: Rust.js standalone checks
+"on":
+  manual: {}
+jobs:
+  checks:
+    uses: ./.grove/workflows/verify.yml
+    with:
+      suite: focused

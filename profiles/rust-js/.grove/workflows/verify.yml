@@ -1,0 +1,19 @@
+version: 1
+call:
+  inputs:
+    suite: {type: string, required: true}
+jobs:
+  runtime:
+    runs-on: [linux, arm64]
+    timeout-seconds: 60
+    steps:
+      - uses: ./.grove/actions/prepare
+      - env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          test "$SUITE" = focused
+          bun test --config=/grove/isolated.toml \
+            ./test/runtime-option-identities.test.ts \
+            ./test/architecture-cleanups.test.ts \
+            ./test/architecture-formatting.test.ts \
+            ./test/architecture-mir.test.ts

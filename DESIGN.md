@@ -13,6 +13,25 @@ GitHub receives approved snapshots after verification. A developer should
 be able to try Grove on an existing GitHub project without rewriting its CI
 or changing where they push.
 
+## M1 implementation
+
+The local [coordinator](adr/0010-local-coordination.md) activates on demand.
+`grove dev` initializes state, stages checksum-pinned guest inputs and qualifies
+one runner. `grove plan NAME` and `grove run NAME` use a Git archive of HEAD.
+The built-in `rust-js` profile resolves Bun from the project's packageManager
+field and runs standalone runtime and architecture tests with an empty
+guest Bun configuration. It excludes the compiler-building preload and does
+not prove compiler or full CI parity. The original project stays untouched.
+
+Local jobs target [linux, arm64]. The planner accepts repository-local calls,
+composite steps, scalar inputs, named outputs, direct dependencies, shell
+steps and a pinned Bun recipe. Definitions run manually. Job timeout defaults
+to 120 seconds. Each retry requires a new run. Results and teardown state
+are stored in SQLite. `grove status ID` inspects a run and `grove cancel ID`
+requests cancellation. The sections below include future capabilities such
+as other toolchains, remote runners, scheduling, automatic triggers, GitHub
+translation and publication. The macOS/Rust examples describe those targets.
+
 ## Contents
 
 - [One Mac first](#one-mac-first)

@@ -1,0 +1,8 @@
+version: 1
+steps:
+  - tools:
+      bun: {from: package.json#packageManager}
+  - run: |
+      bun --version
+      # These checks don't need the full suite's compiler-building preload.
+      touch /grove/isolated.toml
