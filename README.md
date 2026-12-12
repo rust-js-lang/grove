@@ -19,6 +19,7 @@ services are installed and the current Rust.js workflow is unchanged.
 - [DESIGN.md](DESIGN.md) is the current design for the entire project.
 - [Migration from GitHub Actions](DESIGN.md#migration-from-github-actions) describes a trial with no repository changes and a staged cutover.
 - [Architecture decision records](adr/README.md) track decisions and their trade-offs over time.
+- [Self-hosted Git and CI comparison](docs/research/self-hosted-git.md) evaluates the alternatives against Rust.js and the Mac cluster.
 - [Runner setup research](docs/research/runner-onboarding.md) compares GitHub Actions, Takt, GitLab and the existing cluster.
 - [Rust.js workflow examples](examples/rust-js/.grove) illustrate the proposed syntax.
 
