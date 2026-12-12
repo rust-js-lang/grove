@@ -36,18 +36,18 @@ pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-pub fn install(dir: &Path) -> Result<()> {
+pub fn install(dir: &Path, tmp: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     for &(name, hash, url) in INPUTS {
-        stage(dir, name, hash, url)?;
+        stage(dir, name, hash, url, tmp)?;
     }
     Ok(())
 }
-pub fn stage(dir: &Path, name: &str, hash: &str, url: &str) -> Result<()> {
+pub fn stage(dir: &Path, name: &str, hash: &str, url: &str, tmp: &Path) -> Result<()> {
     let path = dir.join(name);
     if !path.exists() {
         eprintln!("Staging {name}");
-        let tmp = dir.join("download.part");
+        let tmp = tmp.join("download.part");
         let status = Command::new("/usr/bin/curl")
             .args([
                 "-q",

@@ -103,3 +103,34 @@ fn outputs_require_exact_membership() {
         "a=b"
     );
 }
+
+#[test]
+fn compiler_step_rejects_stale_output_when_compiler_writes_nothing() {
+    let workflow = include_str!("../profiles/rust-js/.grove/workflows/compiler.yml");
+    let def: Definition = serde_yaml::from_str(workflow).unwrap();
+    let step = def.jobs["compiler"]
+        .steps
+        .last()
+        .unwrap()
+        .run
+        .as_ref()
+        .unwrap();
+    let (_, body) = step.split_once("rm -f actual.js").unwrap();
+    let (body, _) = body.split_once("/tmp/native >").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("actual.js");
+    std::fs::write(&file, "stale").unwrap();
+    let script = format!(
+        "file=fixture\nrm -f actual.js{}",
+        body.replace("target/debug/rust-js ", "true ")
+    );
+    assert!(
+        !std::process::Command::new("/bin/sh")
+            .args(["-eu", "-c", &script])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!file.exists());
+}

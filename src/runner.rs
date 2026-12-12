@@ -52,7 +52,7 @@ pub fn helper(parent: i32, large: bool) -> Result<()> {
     bail!("guest startup failed ({code})")
 }
 
-fn present(path: &Path) -> Result<bool> {
+pub(crate) fn present(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -172,7 +172,8 @@ impl Runner for Local<'_> {
         })
     }
     fn reconcile(&self, pending: Option<&str>) -> Result<()> {
-        recover(self.root, pending)
+        recover(self.root, pending)?;
+        crate::provision::recover(self.root)
     }
     fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt {
         let root = self.root;

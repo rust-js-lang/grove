@@ -33,10 +33,19 @@ impl Source {
         for e in tar::Archive::new(tar.as_slice()).entries()? {
             let mut e = e?;
             let path = e.path()?.to_string_lossy().into_owned();
-            if matches!(
-                path.as_str(),
-                "package.json" | "Cargo.lock" | "rust-toolchain.toml"
-            ) || (!profile && path.starts_with(".grove/") && !e.header().entry_type().is_dir())
+            if matches!(path.as_str(), "Cargo.lock" | "rust-toolchain.toml") {
+                // Optional compiler metadata is consumed only by a Rust plan.
+                if e.header().entry_type().is_file() {
+                    let mut bytes = Vec::new();
+                    e.read_to_end(&mut bytes)?;
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        files.insert(path, text);
+                    }
+                }
+                continue;
+            }
+            if path == "package.json"
+                || (!profile && path.starts_with(".grove/") && !e.header().entry_type().is_dir())
             {
                 ensure!(
                     e.header().entry_type().is_file() && e.size() < 1024 * 1024,

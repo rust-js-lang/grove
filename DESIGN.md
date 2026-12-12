@@ -50,7 +50,11 @@ rust-toolchain.toml and a staged Cargo.lock. Setup installs the selected
 components into guest RAM. Cargo builds the workspace with the repository
 configuration. Run adapter_drops.rs natively and compile it to JavaScript
 using the newly built binary. Resolve @rust-js/std from the same snapshot.
+Remove prior output and require a new nonempty regular JavaScript file.
 Require successful exits, nonempty stdout and byte-matching output streams.
+Provisioning journals a private directory and process group before staging.
+Recovery waits for the group to disappear before reclaiming that directory.
+Unmarked staging directories require inspection.
 The proof covers Bun and this Linux target. Node, bundled production JS and
 the complete project corpus remain additional gates.
 

@@ -3,6 +3,7 @@ mod compiler;
 mod coordinator;
 mod inputs;
 mod plan;
+mod provision;
 mod runner;
 mod script;
 mod source;
@@ -46,6 +47,10 @@ fn main() -> Result<()> {
         }
         planned = Some((src, graph));
     }
+    let provisioning = matches!(command.as_str(), "dev" | "stage");
+    if provisioning && !provision::leader() {
+        return provision::launch(std::env::args().skip(1));
+    }
     let root = match std::env::var_os("GROVE_HOME") {
         Some(p) => PathBuf::from(p),
         None => {
@@ -67,7 +72,9 @@ fn main() -> Result<()> {
         _ => anyhow::bail!("invalid invocation, see grove --help"),
     }
     let _slot = runner::lock(&root.join("slot.lock"))?;
-    runner::signals();
+    if !provisioning {
+        runner::signals();
+    }
     let local = runner::Local {
         root: &root,
         id: coordinator::identity(&db)?,
@@ -76,8 +83,10 @@ fn main() -> Result<()> {
     if command == "stage" {
         let src = source::Source::capture(true)?;
         plan::compile(&src.files, "compiler")?;
-        inputs::install(&root.join("inputs"))?;
-        return compiler::stage(&root, &src);
+        return provision::with_workspace(&root, |tmp| {
+            inputs::install(&root.join("inputs"), tmp)?;
+            compiler::stage(&root, &src, tmp)
+        });
     }
     if let Some((src, graph)) = planned {
         let vendor = graph
@@ -91,7 +100,8 @@ fn main() -> Result<()> {
         println!("cleanup=verified");
         return Ok(());
     }
-    inputs::install(&root.join("inputs"))?;
+    provision::with_workspace(&root, |tmp| inputs::install(&root.join("inputs"), tmp))?;
+    runner::signals();
     let proof = local.dispatch(
         runner::Attempt {
             id: "qualification",

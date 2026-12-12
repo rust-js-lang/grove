@@ -23,17 +23,13 @@ pub fn key(src: &Source) -> Result<String> {
     Ok(inputs::digest(lock.as_bytes()))
 }
 
-pub fn stage(root: &Path, src: &Source) -> Result<()> {
+pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     let key = key(src)?;
     let dir = root.join("inputs/rust");
     fs::create_dir_all(&dir)?;
     for (name, hash, url) in pins(GUEST).chain(pins(HOST)) {
-        inputs::stage(&dir, name, hash, url)?;
+        inputs::stage(&dir, name, hash, url, tmp)?;
     }
-    let work = tempfile::Builder::new()
-        .prefix("provision-")
-        .tempdir_in(root)?;
-    let tmp = work.path();
     for (name, _, _) in pins(HOST) {
         ensure!(
             Command::new("/usr/bin/tar")

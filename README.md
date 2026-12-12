@@ -58,7 +58,9 @@ Use `grove status ID` with the printed run number. This profile requires
 a Mac capable of assigning six CPUs and 14 GiB to a Linux VM. Allow several
 minutes and a few GiB of free disk. Staging downloads the pinned toolchain
 and resolves the committed Cargo.lock with a private, empty Cargo home.
-Repeat staging when that lockfile changes. Grove supports the reviewed
+Repeat staging when that lockfile changes. If provisioning is interrupted,
+run `grove recover`. A surviving Cargo process can temporarily block
+recovery. Retry when it exits. Grove supports the reviewed
 Rust 1.100.0 manifest at Rust.js `a2ccd87`. A changed toolchain requires
 new pins. See [ADR 0012](adr/0012-offline-compiler.md).
 

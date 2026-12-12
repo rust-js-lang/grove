@@ -41,3 +41,14 @@ of one case. Its verdict cannot qualify the full test suite. Toolchain
 updates require new pins. A lockfile change needs another stage.
 
 [Current design](../DESIGN.md#compiler-verification)
+
+### Recovery amendment
+
+TempDir deletion alone misses SIGKILL. Record a random scratch identifier
+and process group before allocation. Put downloads, the archive checkout,
+host tools and Cargo home inside that reservation. On success wait for
+all tools and remove scratch before releasing the slot. After failure or
+interruption reconcile on the next admission or explicit recovery. Probe
+group existence without sending a terminating signal. A live or uncertain
+group keeps the runner quarantined. Never infer ownership from a directory
+prefix. Test by killing the group leader while Cargo still runs.
