@@ -176,6 +176,7 @@ def check(root, repo, inputs, full, workspace):
                 for profile in ["rust-js-types", "rust-js-check"]:
                     assert "qualify again" in cli("run", profile, *named[2:], ok=False)
                 assert "qualify again" in cli("run", "rust-js-cases", "--case", "adapter_drops.rs", *named[2:], ok=False)
+                assert "qualify again" in cli("run", "rust-js-cases", "--all", *named[2:], ok=False)
                 assert "qualify again" in cli("run", "rust-js-tests", *test_args, *named[2:], ok=False)
                 print("Verified compiler-only capabilities and changed vendor refusal", flush=True)
             if workspace:
@@ -189,12 +190,14 @@ def check(root, repo, inputs, full, workspace):
                 assert "Native resolver verified" in connect("run", "rust-js-types", *named[2:])
                 clean()
                 print("Verified workspace qualification and fresh named typecheck", flush=True)
-                report = connect("run", "rust-js-cases", "--shard", "2/1024", *named[2:])
-                expected = json.loads(cli("plan", "rust-js-cases", "--shard", "2/1024"))[0]["cases"]
-                assert f"Verified {len(expected)} corpus cases" in report
-                assert passed_names(report) == expected
+                shard = ["--shard", "2/1024", "--with-controls"]
+                changed_bundle(files / "js", "rust-js-cases", *shard)
+                report = connect("run", "rust-js-cases", *shard, *named[2:])
+                plan = json.loads(cli("plan", "rust-js-cases", *shard))[0]
+                assert len(plan["controls"]) == 14 and plan["cases"]
+                assert passed_names(report) == sorted(plan["cases"] + plan["controls"])
                 clean()
-                print("Verified named corpus shard", expected, flush=True)
+                print("Verified named corpus shard with controls", plan["cases"], flush=True)
                 changed_bundle(files / "js", "rust-js-tests", *test_args)
                 report = connect("run", "rust-js-tests", *test_args, *named[2:])
                 print("Verified named test files", verify_files(report, chosen), flush=True)

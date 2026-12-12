@@ -89,6 +89,39 @@ fn validate(name: &str) -> Result<()> {
     Ok(())
 }
 
+// Independent of repository code. Changes to the harness require review.
+pub fn controls() -> Vec<String> {
+    include_str!("../profiles/rust-js/corpus-controls.txt")
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+pub fn verify_titles(cases: &[String], controls: &[String], passed: &[&str]) -> Result<()> {
+    let mut missing = cases
+        .iter()
+        .chain(controls)
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        !cases.is_empty() && !controls.is_empty() && missing.len() == cases.len() + controls.len(),
+        "invalid corpus manifest"
+    );
+    for name in passed {
+        ensure!(
+            missing.remove(name),
+            "unexpected or repeated corpus result {name:?}"
+        );
+    }
+    if let Some(name) = missing.first() {
+        anyhow::bail!(
+            "missing {} corpus results including {name:?}",
+            missing.len()
+        );
+    }
+    Ok(())
+}
+
 // Bun may append one duration. Everything else belongs to the title.
 pub(crate) fn title(line: &str) -> &str {
     if let Some((name, time)) = line.rsplit_once(" [")
@@ -149,6 +182,46 @@ pub fn verify(expected: &[String], log: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn controls_require_the_exact_unfiltered_file_receipt() -> Result<()> {
+        use crate::{plan::Node, script};
+        let file = "test/corpus.test.ts";
+        let mut node = Node {
+            cases: vec!["a.rs".into(), "b.rs".into()],
+            controls: controls(),
+            test_files: vec![file.into()],
+            ..Default::default()
+        };
+        assert_eq!(node.controls.len(), 14);
+        let mut log = format!("GROVE_TEST_BEGIN {file}\n{file}:\n");
+        for name in node.cases.iter().chain(node.controls.iter()).rev() {
+            log.push_str(&format!("(pass) {name} [1.20ms]\n"));
+        }
+        log.push_str(&format!(
+            " 16 pass\n 0 fail\nRan 16 tests across 1 file. [201.20s]\nGROVE_TEST_END {file}\n"
+        ));
+        script::extract(&node, &log)?;
+        for bad in [
+            log.replace("a.rs", "b.rs"),
+            log.replace("a.rs", "other.rs"),
+            log.replace("a.rs", "a.rs unrelated.rs"),
+            log.replace("a.rs ", "a.rs  "),
+            log.replace("a.rs [1.20ms]", "a.rs [abc]"),
+            log.replace(&node.controls[0], &node.controls[1]),
+            log.replace(&node.controls[1], "new control"),
+            log.replace(" 16 pass", " 15 pass"),
+            log.replace(" 0 fail", " 0 fail\n 1 filtered out"),
+            log.replace("(pass) a.rs", "(skip) a.rs"),
+            log.replace("(pass) the corpus", "(todo) the corpus"),
+            log.replace(" 16 pass", "(pass)\n 16 pass"),
+        ] {
+            assert!(script::extract(&node, &bad).is_err(), "{bad}");
+        }
+        node.controls.push("missing control".into());
+        assert!(script::extract(&node, &log).is_err());
+        Ok(())
+    }
+
     #[test]
     fn archive_membership_requires_unique_regular_files() -> Result<()> {
         let mut pick = Selection::default();

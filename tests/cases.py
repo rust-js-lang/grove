@@ -33,6 +33,36 @@ def receipts(root):
     print("Verified exact per-case receipt checks", flush=True)
 
 
+def changed_control(mac, root, revision):
+    # Preserve a genuine zero exit and count while substituting one control.
+    # Only the coordinator's independent list can catch this.
+    original = mac.repo
+    clone = root / "renamed"
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--shared",
+                    "--no-checkout", "-q", original, clone], check=True)
+    mac.repo = clone
+    try:
+        mac.git("read-tree", revision)
+        harness = clone / "test/corpus.test.ts"
+        harness.parent.mkdir()
+        source = mac.git("show", revision + ":test/corpus.test.ts")
+        assert source.count(b'"the corpus has cases"') == 1
+        harness.write_bytes(source.replace(b'"the corpus has cases"', b'"different control"'))
+        mac.git("add", "-f", "test/corpus.test.ts")
+        mac.git("-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                "commit", "-qm", "renamed harness control")
+        mac.cli("run", PROFILE, "--case", "adapter_drops.rs", "--with-controls", ok=False, timeout=3750)
+        report = mac.verify("failed")
+        assert " 15 pass" in report and " 0 fail" in report
+        assert '(pass) different control' in report and 'unexpected or repeated corpus result' in report
+        print("Verified renamed control rejected despite all 15 passing", flush=True)
+    finally:
+        mac.repo = original
+    mac.cli("run", "rust-js")
+    assert cases(mac.verify("passed"))
+
+
 def proof(root, repo, inputs, selected, revision=None):
     mac = Mac(root, repo, inputs)
     before = snapshot(mac)
@@ -45,14 +75,27 @@ def proof(root, repo, inputs, selected, revision=None):
                                             "--", "test/corpus").decode().splitlines()
                      if re.fullmatch(r"test/corpus/[^/]+[.]rs", p))
 
+    source = mac.git("--no-replace-objects", "show", revision + ":test/corpus.test.ts").decode()
+    controls = re.findall(r'firstPart\)?\("([^"]+)"', source)
+    assert len(controls) == len(set(controls)) == 14
+
     def plan(*args):
         nodes = json.loads(mac.cli("plan", PROFILE, *pinned, *args))
         assert len(nodes) == 1 and nodes[0]["javascript"] and nodes[0]["rust"]
         commands = "\n".join(step["run"] for step in nodes[0]["commands"])
         assert commands.index("cargo build --frozen") < commands.index("RUST_JS_CASES=1/1=/grove/cases")
-        assert "bun test ./test/corpus.test.ts" in commands
+        assert "bun test" in commands and "./test/corpus.test.ts" in commands
+        if "--all" in args or "--with-controls" in args:
+            assert nodes[0]["controls"] == controls
+            assert nodes[0]["test_files"] == ["test/corpus.test.ts"]
+            assert " -t " not in nodes[0]["commands"][-1]["run"]
+        else:
+            assert "controls" not in nodes[0] and "test_files" not in nodes[0]
         return nodes[0]["cases"]
 
+    assert plan("--all") == current
+    assert plan("--shard", "1/7", "--with-controls") == current[::7]
+    assert plan("--case", current[0], "--with-controls") == current[:1]
     assert plan("--shard", "1/1") == current
     if (repo / "test").is_dir():
         mac.repo = repo / "test"
@@ -62,7 +105,9 @@ def proof(root, repo, inputs, selected, revision=None):
         assert plan("--shard", f"{i+1}/7") == current[i::7]
     a, b = current[:2]
     assert plan("--case", "test/corpus/" + b, "--case", a) == [a, b]
-    for bad in [[], ["--case", "../../x.rs"], ["--case", "nonexistent-grove-test.rs"],
+    for bad in [[], ["--with-controls"], ["--all", "--case", a], ["--all", "--shard", "1/1"],
+                ["--all", "--with-controls"], ["--case", a, "--with-controls", "--with-controls"],
+                ["--case", "../../x.rs"], ["--case", "nonexistent-grove-test.rs"],
                 ["--case", a, "--case", a], ["--shard", "0/2"], ["--shard", "2/1"],
                 ["--shard", f"1/{len(current)+1}"], ["--case", a, "--shard", "1/2"]]:
         mac.cli("run", PROFILE, *pinned, *bad, ok=False)
@@ -73,17 +118,27 @@ def proof(root, repo, inputs, selected, revision=None):
     mac.cli("run", PROFILE, *pinned, *selected, timeout=3750)
     report = mac.verify("passed")
     assert f"Verified guest revision {revision}" in report
-    assert f"Verified {len(names)} corpus cases" in report
-    assert passed_names(report) == names
+    if "--all" in selected or "--with-controls" in selected:
+        assert passed_names(report) == sorted(names + controls)
+        assert f"Ran {len(names)+len(controls)} tests across 1 file." in report
+        assert not re.search(r"^ +[0-9]+ filtered out$", report, re.M)
+    else:
+        assert f"Verified {len(names)} corpus cases" in report
+        assert passed_names(report) == names
     manifest = json.loads(mac.row("select plan from manifests")[0])
     assert manifest[0][0]["cases"] == names
+    if "--all" in selected or "--with-controls" in selected:
+        assert manifest[0][0]["controls"] == controls
     archive = mac.git("--no-replace-objects", "archive", "--format=tar", revision)
     assert manifest[2] == hashlib.sha256(archive).hexdigest()
     assert manifest[3][0] == revision
     assert mac.row("select revision from runs") == (revision,)
-    print("Matched guest evidence and manifest for", names, flush=True)
+    print("Matched guest evidence and manifest for", len(names), "cases and",
+          len(manifest[0][0].get("controls", [])), "controls", flush=True)
     mac.cli("run", "rust-js")
     assert cases(mac.verify("passed"))
+    if "--all" in selected:
+        changed_control(mac, root, revision)
     assert snapshot(mac) == before
 
 
@@ -91,7 +146,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", type=Path)
     parser.add_argument("inputs", type=Path)
-    parser.add_argument("--shard")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--shard")
+    choice.add_argument("--all", action="store_true")
     version = parser.add_mutually_exclusive_group()
     version.add_argument("--sha")
     version.add_argument("--sha256", action="store_true")
@@ -101,6 +158,8 @@ if __name__ == "__main__":
         receipts(root)
         selection = ["--shard", args.shard] if args.shard else [
             "--case", "adapter_drops.rs", "--case", "adapter_size_hints.rs"]
+        if args.all:
+            selection = ["--all"]
         repo = args.repo.resolve()
         if args.sha:
             # Keep the real checkout untouched. Only the private clone sees

@@ -68,6 +68,11 @@ or one sorted shard against the captured Git archive. Each selection
 builds Rust.js in a workspace guest. The manifest includes every selected
 name. Compare the sorted list of passing cases with the manifest selection.
 A workspace-qualified worker may run the same plan over the link.
+The [control mode](adr/0022-corpus-controls.md) includes reviewed harness
+tests in a separate manifest field. The coordinator verifies the union
+of case names and control titles against one unfiltered file receipt.
+Use `--all` for the complete corpus or append `--with-controls` to a
+selection. Repeated controls do not increase case coverage.
 
 The [compiler profile](profiles/rust-js/.grove/workflows/compiler.yml)
 uses [offline tool and source provisioning](adr/0012-offline-compiler.md).

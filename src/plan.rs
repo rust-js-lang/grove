@@ -96,6 +96,8 @@ pub struct Node {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cases: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub test_files: Vec<String>,
     pub id: String,
     pub needs: Vec<String>,

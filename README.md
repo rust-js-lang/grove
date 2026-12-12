@@ -166,14 +166,24 @@ grove plan rust-js-cases --case adapter_drops.rs --case adapter_size_hints.rs
 grove run rust-js-cases --case adapter_drops.rs --case adapter_size_hints.rs
 grove plan rust-js-cases --shard 1/64
 grove run rust-js-cases --shard 1/64
+grove run rust-js-cases --shard 1/64 --with-controls
+grove plan rust-js-cases --all
+grove run rust-js-cases --all
 ```
 
 Case names use ASCII letters, digits, underscores, hyphens and periods,
 begin with a letter, digit or underscore and end in .rs.
 
+Use `--all` to check every case plus the [harness controls](docs/research/corpus-controls.md).
+The controls check snapshot coverage and verify that Rust.js reports
+deliberate errors. Append `--with-controls` after the last case or shard
+to include them in a smaller run. A plain `--shard 1/1` runs all cases
+without controls. Grove checks each planned name exactly once. Renamed
+or additional controls require a review of the list in Grove.
+
 The selected names are recorded in the run manifest. The guest builds
-the compiler and runs Rust.js's corpus harness, then compares passing
-filenames against the selection. Missing cases and duplicate choices
+the compiler and runs Rust.js's corpus harness. The coordinator checks
+the passing titles against the selection. Missing cases and duplicate choices
 stop before launch. Use the same `--sha` for every shard in a series. A single guest has one hour for the
 selection, including setup. Use smaller shards for long runs.
 

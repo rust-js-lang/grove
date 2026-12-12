@@ -202,6 +202,10 @@ impl Source {
                     include_str!("../profiles/rust-js/.grove/workflows/tests.yml"),
                 ),
                 (
+                    ".grove/workflows/corpus.yml",
+                    include_str!("../profiles/rust-js/.grove/workflows/corpus.yml"),
+                ),
+                (
                     ".grove/workflows/cases.yml",
                     include_str!("../profiles/rust-js/.grove/workflows/cases.yml"),
                 ),

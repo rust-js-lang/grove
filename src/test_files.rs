@@ -56,10 +56,11 @@ impl Selection {
 
 // Check both the path and independent counts from each Bun process.
 // Ignore unrelated workspace setup lines before the first file.
-pub fn verify(files: &[String], log: &str) -> Result<()> {
+pub fn verify<'a>(files: &[String], log: &'a str) -> Result<Vec<&'a str>> {
+    let mut titles = Vec::new();
     let mut lines = log
         .lines()
-        .map(str::trim)
+        .map(str::trim_start)
         .skip_while(|l| !l.starts_with("GROVE_TEST_"));
     for file in files {
         let begin = format!("GROVE_TEST_BEGIN {file}");
@@ -96,7 +97,10 @@ pub fn verify(files: &[String], log: &str) -> Result<()> {
                     header && !count && !title.trim().is_empty(),
                     "invalid test result"
                 );
+                titles.push(crate::cases::title(title));
                 passes += 1;
+            } else if line.starts_with("(pass)") {
+                anyhow::bail!("malformed passing result in {file}");
             } else if line.starts_with("Ran ") {
                 let noun = if passes == 1 { "test" } else { "tests" };
                 ensure!(
@@ -144,7 +148,7 @@ pub fn verify(files: &[String], log: &str) -> Result<()> {
         lines.all(str::is_empty),
         "unexpected output after test files"
     );
-    Ok(())
+    Ok(titles)
 }
 
 #[cfg(test)]

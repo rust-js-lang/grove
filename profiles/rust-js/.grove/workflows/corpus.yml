@@ -1,0 +1,14 @@
+version: 1
+jobs:
+  corpus:
+    runs-on: [linux, arm64]
+    timeout-seconds: 3600
+    steps:
+      - uses: ./.grove/actions/build-workspace
+      - run: |
+          export RUST_JS_COMPILER="$PWD/target/debug/rust-js"
+          export RUST_JS_CASES=1/1=/grove/cases
+          test -s /grove/cases
+          echo "GROVE_TEST_BEGIN test/corpus.test.ts"
+          bun test --timeout=60000 ./test/corpus.test.ts </dev/null 2>&1
+          echo "GROVE_TEST_END test/corpus.test.ts"

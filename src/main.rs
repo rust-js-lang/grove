@@ -56,7 +56,7 @@ fn cli() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-tests --file NAME.test.ts ... [--runner NAME IP:PORT]\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-tests --file NAME.test.ts ... [--runner NAME IP:PORT]\ngrove run rust-js-cases (--all | (--case NAME.rs ... | --shard INDEX/COUNT) [--with-controls]) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -124,7 +124,11 @@ fn cli() -> Result<()> {
         }
     }
     let mut cases = cases::Selection::default();
-    if matches!(command.as_str(), "run" | "plan") && builtin == Some("cases") {
+    let selecting_cases = matches!(command.as_str(), "run" | "plan") && builtin == Some("cases");
+    let all_cases = selecting_cases && args.next_if(|s| s == "--all").is_some();
+    if all_cases {
+        cases.shard("1/1")?;
+    } else if selecting_cases {
         while let Some(flag) = args.next_if(|s| matches!(s.as_str(), "--case" | "--shard")) {
             let value = args.next().context("missing selection")?;
             if flag == "--case" {
@@ -134,6 +138,8 @@ fn cli() -> Result<()> {
             }
         }
     }
+    let controls =
+        all_cases || (selecting_cases && args.next_if(|s| s == "--with-controls").is_some());
     let mut named = None;
     let mut invitation = None;
     let mut pool = None;
@@ -195,7 +201,11 @@ fn cli() -> Result<()> {
     };
     ensure!(args.next().is_none(), "unexpected argument");
     let resolve = |slot: Option<&fs::File>| -> Result<_> {
-        let name = builtin.or(arg.as_deref()).unwrap_or("check");
+        let name = if controls {
+            "corpus"
+        } else {
+            builtin.or(arg.as_deref()).unwrap_or("check")
+        };
         let src = source::Source::capture(builtin.is_some(), slot, sha.as_deref())?;
         let mut graph = plan::compile(&src.files, name)?;
         if matches!(builtin, Some("tests" | "cases")) && command != "stage" {
@@ -207,6 +217,12 @@ fn cli() -> Result<()> {
                 graph[0].test_files = tests.resolve(&src.tar)?;
             } else {
                 graph[0].cases = cases.resolve(&src.tar)?;
+                if controls {
+                    graph[0].controls = cases::controls();
+                    let mut suite = test_files::Selection::default();
+                    suite.add("corpus.test.ts")?;
+                    graph[0].test_files = suite.resolve(&src.tar)?;
+                }
             }
         }
         Ok((src, graph))

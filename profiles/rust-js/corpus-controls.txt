@@ -1,0 +1,14 @@
+the corpus has cases
+every snapshot in the corpus is the JS of a case that runs
+a directive native Rust disagrees with is reported
+an ignored case that passes is reported, so the list only shrinks
+a located-otherwise case raised where native Rust's is is reported
+a case whose library JS differs, or doesn't, as its directive doesn't say, is reported
+a compile-fail case rust-js compiles, or rejects for another reason, is reported
+unknown and repeated directives are reported
+print! without a process writes whole lines, and loses none
+a crate's own features and edition are its own
+rustc checks programs for rust-js's 32-bit usize
+a crate's own features are read from its syntax, not its text
+a crate's own features and tools are as rustc configures them
+an unexpected cfg is rustc's warning, not a panic

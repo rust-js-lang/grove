@@ -27,6 +27,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0019](0019-workflow-inventory.md) | Inspect committed GitHub Actions definitions before shadow runs | Accepted |
 | [0020](0020-commit-replay.md) | Replay a full local commit without switching branches | Accepted |
 | [0021](0021-targeted-bun.md) | Verify explicitly selected Rust.js Bun files in a workspace guest | Accepted |
+| [0022](0022-corpus-controls.md) | Verify corpus controls and exact case coverage together | Accepted |
 
 ## Recording a decision
 

@@ -81,10 +81,12 @@ validate() {
     Ok(script)
 }
 pub fn extract(node: &Node, log: &str) -> Result<Map<String, String>> {
-    if !node.cases.is_empty() {
+    if !node.controls.is_empty() {
+        let passed = crate::test_files::verify(&node.test_files, log)?;
+        crate::cases::verify_titles(&node.cases, &node.controls, &passed)?;
+    } else if !node.cases.is_empty() {
         crate::cases::verify(&node.cases, log)?;
-    }
-    if !node.test_files.is_empty() {
+    } else if !node.test_files.is_empty() {
         crate::test_files::verify(&node.test_files, log)?;
     }
     let mut out = Map::new();
