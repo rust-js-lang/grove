@@ -133,7 +133,10 @@ the compiler dependency bundle. A listing shows the last proof. Connection
 and input compatibility are checked again at dispatch. The manual link
 continues to support other profiles with an unregistered peer.
 
-A failed or interrupted proof leaves the worker unqualified. Recover
+Once the operator supplies the registered name and valid certificate,
+Grove clears the previous grant before reading the checkout or bundles.
+Missing inputs, an interrupted proof or a failed guest leave the worker
+unqualified. A different certificate cannot clear the grant. Recover
 uncertain work with its original certificate, then qualify the same name
 again. One name cannot change keys, and a key cannot take a second name.
 Use `grove retire mini-01` only when ready to permanently disable assignments

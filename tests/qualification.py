@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 
 from benchmark import cases
 from m1 import BINARY
@@ -42,10 +43,10 @@ def check(root, repo, inputs, full, workspace):
         shutil.copy2(inputs / name, files / name)
     shutil.copytree(inputs / "rust", files / "rust")
 
-    if workspace:
+    if full or workspace:
         shutil.copytree(inputs / "js", files / "js")
 
-    def connect(*args, runner=worker, exe=tool, ok=True):
+    def connect(*args, runner=worker, exe=tool, ok=True, interrupt=False):
         with subprocess.Popen([tool, *args], env=env(coordinator), cwd=repo,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as ctl:
             try:
@@ -56,6 +57,12 @@ def check(root, repo, inputs, full, workspace):
                                        coordinator.with_suffix(".der")], env=env(runner), cwd=root,
                                       text=True, stderr=subprocess.PIPE) as resp:
                     try:
+                        if interrupt:
+                            deadline = time.monotonic() + 20
+                            while not (worker / "attempt").is_dir():
+                                assert time.monotonic() < deadline and resp.poll() is None
+                                time.sleep(.01)
+                            resp.kill()
                         out, err = ctl.communicate(timeout=4300)
                         _, failure = resp.communicate(timeout=20)
                         assert (ctl.returncode == 0) == ok, (out, err, failure)
@@ -100,6 +107,21 @@ def check(root, repo, inputs, full, workspace):
         assert "invalid public DER" in cli(*qualify[:-1], invalid, ok=False)
         assert "separate identity" in cli(*qualify[:-1], coordinator.with_suffix(".der"), ok=False)
         assert not cli("runners").strip()
+        def missing_inputs():
+            before = db.execute("select count(*) from runs").fetchone()
+            (files / "rust").rename(root / "offline")
+            try:
+                error = cli(*qualify, ok=False)
+                assert "missing Cargo bundle" in error and "Listening on" not in error, error
+            finally:
+                (root / "offline").rename(files / "rust")
+            assert db.execute("select count(*) from runs").fetchone() == before
+            assert db.execute("select proof,workspace from workers").fetchall() == [(None, None)]
+            assert "mini-01 unqualified" in cli("runners")
+            assert "qualify again" in cli(*named, ok=False)
+            clean()
+
+        missing_inputs()
         connect(*qualify, runner=other, ok=False)
         clean()
         assert "mini-01 unqualified" in cli("runners")
@@ -125,6 +147,28 @@ def check(root, repo, inputs, full, workspace):
             assert db.execute("select runner, state, clean from attempts where run=?",
                               (proof,)).fetchall() == [(fingerprint, "passed", 1)]
             print("Verified named compiler proof", status.strip(), flush=True)
+
+            def changed_bundle(directory, profile):
+                # Preserve the lookup key but replace the archived content and
+                # trailer together, so the qualification digest must catch it.
+                original = root / "staged"
+                directory.rename(original)
+                directory.mkdir()
+                try:
+                    data = b"changed"
+                    digest = hashlib.sha256(data).hexdigest().encode()
+                    for archive in original.glob("*.bundle"):
+                        (directory / archive.name).write_bytes(data + archive.stem.encode() + digest)
+                    assert "qualify again" in cli("run", profile, *named[2:], ok=False)
+                finally:
+                    shutil.rmtree(directory)
+                    original.rename(directory)
+
+            changed_bundle(files / "rust", "rust-js-compiler")
+            if not workspace:
+                for profile in ["rust-js-types", "rust-js-check"]:
+                    assert "qualify again" in cli("run", profile, *named[2:], ok=False)
+                print("Verified compiler-only capabilities and changed vendor refusal", flush=True)
             if workspace:
                 check_id, = db.execute("select workspace from workers").fetchone()
                 assert check_id > proof and f"workspace=#{check_id}" in status
@@ -132,11 +176,24 @@ def check(root, repo, inputs, full, workspace):
                                   (check_id,)).fetchall() == [(fingerprint, "passed", 1)]
                 assert "Passed cargo test --locked" in report
                 assert "Passed cargo check --locked --target wasm32-wasip1" in report
+                changed_bundle(files / "js", "rust-js-types")
                 assert "Native resolver verified" in connect("run", "rust-js-types", *named[2:])
                 clean()
                 print("Verified workspace qualification and fresh named typecheck", flush=True)
+            assert "another certificate" in cli(*qualify[:-1], other.with_suffix(".der"), ok=False)
+            assert "invalid public DER" in cli(*qualify[:-1], invalid, ok=False)
+            assert status == cli("runners")
+            connect(*named, ok=False, interrupt=True)
+            assert "unresolved lease" in cli("retire", "mini-01", ok=False)
+            assert "mini-01 unresolved" in cli("runners")
+            assert "cleanup=verified" in connect("recover", "--listen", address, cert)
+            clean()
             assert cases(connect(*named))
             clean()
+            print("Verified retirement blocked until authenticated recovery and fresh guest", flush=True)
+            missing_inputs()
+            assert "qualify again" in cli("run", "rust-js-compiler", *named[2:], ok=False)
+            print("Verified preflight invalidation after successful qualification", flush=True)
             connect(*qualify, runner=other, ok=False)
             assert "mini-01 unqualified" in cli("runners")
             assert "qualify again" in cli(*named, ok=False)

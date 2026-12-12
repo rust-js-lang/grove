@@ -178,6 +178,19 @@ fn main() -> Result<()> {
         });
     }
     if command == "run" {
+        // Validate the operator's pin once under the slot. A valid request
+        // supersedes the prior grant even if snapshot or staging checks fail.
+        let requested = if let Some((addr, path)) = listen {
+            let pin = link::external_peer(&root, &path)?;
+            if let Some(ref name) = qualify {
+                qualification::start(&db, name, &pin)?;
+            } else {
+                qualification::unmanaged(&db, &pin)?;
+            }
+            Some((addr, pin))
+        } else {
+            None
+        };
         let (src, graph) = resolve(Some(&slot))?;
         let vendor = graph
             .iter()
@@ -201,13 +214,7 @@ fn main() -> Result<()> {
         } else {
             None
         };
-        let remote = if let Some((addr, path)) = listen {
-            let pin = link::external_peer(&root, &path)?;
-            if let Some(ref name) = qualify {
-                qualification::start(&db, name, &pin)?;
-            } else {
-                qualification::unmanaged(&db, &pin)?;
-            }
+        let remote = if let Some((addr, pin)) = requested {
             Some(link::listen(&root, addr, pin, Some(&graph))?)
         } else if let Some((name, addr)) = named {
             let (build, environment, js) = qualification_inputs
@@ -225,40 +232,43 @@ fn main() -> Result<()> {
         } else {
             &local
         };
-        // For a workspace grant, prove the compiler first on the same
-        // authenticated session and source, with its own guest and lease.
-        let compiler_proof = if workspace {
-            let compiler = plan::compile(&src.files, "compiler")?;
+        let result = (|| -> Result<_> {
+            // For a workspace grant, prove the compiler first on the same
+            // authenticated session and source, with its own guest and lease.
+            let compiler_proof = if workspace {
+                let compiler = plan::compile(&src.files, "compiler")?;
+                let run = coordinator::run(
+                    &[selected],
+                    &db,
+                    &src,
+                    &compiler,
+                    runner::Bundles {
+                        vendor: vendor.as_deref(),
+                        ..Default::default()
+                    },
+                )?;
+                qualification::check_compiler(&db, selected.id(), run)?;
+                Some(run)
+            } else {
+                None
+            };
             let run = coordinator::run(
                 &[selected],
                 &db,
                 &src,
-                &compiler,
+                &graph,
                 runner::Bundles {
                     vendor: vendor.as_deref(),
-                    ..Default::default()
+                    modules: modules.as_deref(),
+                    git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
                 },
             )?;
-            qualification::check_compiler(&db, selected.id(), run)?;
-            Some(run)
-        } else {
-            None
-        };
-        let result = coordinator::run(
-            &[selected],
-            &db,
-            &src,
-            &graph,
-            runner::Bundles {
-                vendor: vendor.as_deref(),
-                modules: modules.as_deref(),
-                git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
-            },
-        );
+            Ok((compiler_proof, run))
+        })();
         if let Some(ref target) = remote {
             let _ = target.close();
         }
-        let run = result?;
+        let (compiler_proof, run) = result?;
         if let Some(name) = qualify {
             let (build, environment, js) =
                 qualification_inputs.context("missing build identity")?;

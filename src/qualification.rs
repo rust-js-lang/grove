@@ -247,6 +247,19 @@ mod tests {
         db.execute("UPDATE attempts SET runner=?,clean=0 WHERE run=2", [&id])?;
         assert!(promote().is_err());
         db.execute("UPDATE attempts SET clean=1 WHERE run=2", [])?;
+        for status in ["failed", "cancelled"] {
+            db.execute("UPDATE attempts SET state=? WHERE run=2", [status])?;
+            db.execute("UPDATE runs SET state=? WHERE id=2", [status])?;
+            assert!(promote().is_err());
+            assert!(select_check(None, None).is_err());
+            assert!(select_check(Some("rust"), Some("js")).is_err());
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM attempts WHERE clean=0", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+        }
+        db.execute_batch("UPDATE attempts SET state='passed' WHERE run=2;UPDATE runs SET state='passed' WHERE id=2;")?;
         promote()?;
         assert_eq!(select_check(Some("rust"), Some("js"))?, cert);
         assert_eq!(select_check(None, Some("js"))?, cert);
