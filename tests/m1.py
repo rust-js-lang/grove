@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -107,6 +108,8 @@ class Mac:
                                and parts[1] == str(proc.pid)
                                and parts[2] == f"{self.binary} __vm {proc.pid} small"]
                     os.kill(helper, 9)
+                elif mode in ("SIGINT", "SIGTERM"):
+                    proc.send_signal(getattr(signal, mode))
                 elif mode == "crash":
                     proc.kill()
                 else:
@@ -116,8 +119,8 @@ class Mac:
                     self.cli("cancel", run)
                 log = proc.communicate(timeout=12)[0]
                 assert proc.returncode != 0, log
-                if mode in ("cancel", "helper"):
-                    self.verify("cancelled" if mode == "cancel" else "error")
+                if mode in ("cancel", "helper", "SIGINT", "SIGTERM"):
+                    self.verify("error" if mode == "helper" else "cancelled")
                     return
                 if mode == "fault":
                     assert "quarantined" in log and foreign.read_text() == "preserve", log
@@ -207,6 +210,7 @@ jobs:
           echo isolation-ok
 """)
     for name, script, limit in [("slow", "echo slow-start; sleep 60", 75), ("timeout", "sleep 60", 2),
+                                ("overflow", "head -c 2200000 /dev/zero", 30),
                                 ("failed", "touch /root/token; exit 7", 10)]:
         (workflows / f"{name}.yml").write_text(f"""version: 1
 jobs:
@@ -245,7 +249,10 @@ jobs:
         report = mac.verify(name)
         assert "markers-created" in report and "forbidden" not in report
         mac.probe()
-    for mode in ["cancel", "crash", "helper", "fault"]:
+    mac.cli("run", "overflow", ok=False)
+    assert "console limit exceeded" in mac.verify("error")
+    mac.probe()
+    for mode in ["cancel", "SIGINT", "SIGTERM", "crash", "helper", "fault"]:
         mac.interrupt(mode)
         mac.probe()
     mac.cli("run", "tools")
