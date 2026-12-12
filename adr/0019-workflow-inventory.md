@@ -22,6 +22,10 @@ replacement objects disabled. Emit JSON with a row for each source job
 and references to related definitions. Keep event, matrix and conditional
 expressions unevaluated. Give advisory Rust.js migration guidance by file
 and job ID. Keep this path separate from runner initialization and execution.
+Reject possible YAML aliases before parsing. Budget repeated metadata
+before copying it into job rows and finish bounded serialization before
+writing to stdout. Reap Git children on interruption and restore normal
+signal handling before parsing so a blocked consumer cannot prevent exit.
 
 ## Consequences
 

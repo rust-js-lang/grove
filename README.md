@@ -152,8 +152,17 @@ workflow configuration. See [the Rust.js inventory](docs/research/workflow-inven
 - `disposition` and `next` suggest work based on Rust.js filenames and
   job IDs. They confer no approval to execute a job. Shadow execution and
   comparison remain planned.
-- Limits are 256 definitions, 1 MiB each and 8 MiB total. UTF-8 and
-  regular files are required.
+- Require regular UTF-8 definitions, string keys and no tags or merges.
+  Matching YAML anchor and alias markers are rejected before parsing,
+  even inside comments or quoted text. Ordinary path globs and shell
+  conjunctions are allowed.
+- Limits are 256 definitions, 256 KiB each and 2 MiB total, 1,024 bytes
+  per definition path, 50,000 YAML nodes, 1,024 jobs and 4,096 steps.
+  Step action references are at most 512 bytes with up to 16 version
+  selectors each. Repeated workflow metadata has a separate 4 MiB
+  estimated budget. Formatted JSON is limited to 4 MiB. Check exit
+  status before consuming output, since interruption during delivery
+  can truncate a report.
 
 ## Try a second runner process
 

@@ -2,7 +2,10 @@
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import subprocess
+import time
 import sys
 import tempfile
 
@@ -48,6 +51,10 @@ jobs:
       - uses: ./.github/actions/missing
 """)
     commit()
+    nested = flow.parent / "nested/ignored.yml"
+    nested.parent.mkdir()
+    nested.write_text("not a workflow")
+    commit()
     head = git("rev-parse", "HEAD")
     flow.write_text("dirty")
     before = git("status", "--porcelain")
@@ -67,6 +74,49 @@ jobs:
     flow.write_text("jobs: [")
     commit()
     assert "check.yml" in inspect(sample, False)
+    broken = git("rev-parse", "HEAD")
+    git("reset", "--hard", head)
+    git("replace", head, broken)
+    assert inspect(sample) == report
+    git("replace", "-d", head)
+    flow.write_text("on: push\njobs: {a: &job {steps: []}, b: *job}\n")
+    commit()
+    assert "aliases" in inspect(sample, False)
+    flow.write_bytes(b"on: push\njobs: \xff")
+    commit()
+    assert "UTF-8" in inspect(sample, False)
+    flow.write_text("on: push\njobs:\n" + "".join(
+        f"  j{i}: {{uses: a/workflow}}\n" for i in range(1025)))
+    commit()
+    assert "job limit" in inspect(sample, False)
+    git("reset", "--hard", head)
+    # Interrupt during a sequence of Git reads. No report should have started.
+    for i in range(24):
+        (flow.parent / f"fixture{i}.yml").write_text(flow.read_text())
+    commit()
+    with subprocess.Popen([BINARY, "migrate", "inspect"], cwd=sample, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        time.sleep(.15)
+        proc.terminate()
+        out, err = proc.communicate(timeout=5)
+        assert proc.returncode and not out and b"interrupt" in err, (out, err)
+    git("reset", "--hard", head)
+    assert inspect(sample) == report
+    # Wait until Git has exited and stdout is blocked by a full pipe.
+    flow.write_text("on: push\njobs:\n" + "".join(
+        f"  j{i}: {{uses: a/workflow}}\n" for i in range(1000)))
+    commit()
+    with subprocess.Popen([BINARY, "migrate", "inspect"], cwd=sample, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            assert select.select([proc.stdout], [], [], 10)[0]
+            proc.send_signal(signal.SIGINT)
+            assert proc.wait(timeout=3) == -signal.SIGINT
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert not home.exists()
+    print("Verified resource limits, alias and encoding rejection, replacement refs, TERM and blocked-output INT")
     git("reset", "--hard", head)
     assert inspect(sample) == report
     print("Verified committed data, export-ignore, no execution, bad input rejection and repeat")
