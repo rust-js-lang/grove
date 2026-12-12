@@ -14,6 +14,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0006](0006-reusable-actions-and-workflows.md) | Separate step reuse from workflow reuse | Accepted |
 | [0007](0007-incremental-github-migration.md) | Migrate GitHub Actions incrementally | Accepted |
 | [0008](0008-single-mac-first.md) | Start on one Mac and add capacity by joining runners | Accepted |
+| [0009](0009-linux-guest.md) | Dispose of Linux ARM64 guests per attempt | Accepted |
 
 ## Recording a decision
 

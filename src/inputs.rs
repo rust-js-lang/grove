@@ -1,0 +1,95 @@
+//! Authoritative, content-pinned boot and toolchain inputs. No job writes here.
+use anyhow::{Context, Result, ensure};
+use flate2::read::MultiGzDecoder;
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, process::Command};
+
+pub const BUN: &str = "1.4.5";
+pub const INPUTS: &[(&str, &str, &str)] = &[
+    (
+        "kernel",
+        "ebf299aa6829b15166008db24b076ac0a8b3e778c72ed66be488742aaf05d741",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-virt",
+    ),
+    (
+        "base",
+        "0f7da92ca19e6b87b8f0a250e3ce84cc8335c16b2369b18d96f68cc486d638b8",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/initramfs-virt",
+    ),
+    (
+        "bun",
+        "757b29290cccdd98b0ddf66f765f7371b8696c00cf450b982b35fe004dc82069",
+        "https://registry.npmjs.org/@oven/bun-linux-aarch64-musl/-/bun-linux-aarch64-musl-1.4.5.tgz",
+    ),
+    (
+        "gcc",
+        "ba1835eec3ad8a120efd3d5020e561d53553a0513763a08f509e3ce6d4baa9ca",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/libgcc-14.2.0-r6.apk",
+    ),
+    (
+        "cpp",
+        "0d2f054057a4f932e985a129eccb79908b40964185139a0a609aed3032aba064",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/libstdc++-14.2.0-r6.apk",
+    ),
+];
+pub fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub fn install(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    for &(name, hash, url) in INPUTS {
+        let path = dir.join(name);
+        if !path.exists() {
+            eprintln!("Staging {name}");
+            let tmp = dir.join("download.part");
+            let status = Command::new("/usr/bin/curl")
+                .args([
+                    "-q",
+                    "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--max-time",
+                    "180",
+                    "--retry",
+                    "2",
+                    "-o",
+                ])
+                .arg(&tmp)
+                .arg(url)
+                .status()?;
+            ensure!(status.success(), "download failed for {name}");
+            ensure!(
+                digest(&fs::read(&tmp)?) == hash,
+                "digest mismatch for {name}, refusing changed upstream"
+            );
+            fs::rename(tmp, path)?;
+        }
+        read(dir, name)?;
+    }
+    Ok(())
+}
+pub fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let (_, hash, _) = INPUTS
+        .iter()
+        .find(|v| v.0 == name)
+        .context("unknown input")?;
+    let data =
+        fs::read(dir.join(name)).with_context(|| format!("missing {name}, run grove dev"))?;
+    ensure!(digest(&data) == *hash, "bad checksum for {name}");
+    Ok(data)
+}
+pub fn member(dir: &Path, name: &str, path: &str) -> Result<Vec<u8>> {
+    let input = read(dir, name)?;
+    let mut tar = tar::Archive::new(MultiGzDecoder::new(&input[..]));
+    tar.set_ignore_zeros(true);
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        if entry.path()?.as_ref() == Path::new(path) {
+            let mut out = vec![];
+            std::io::Read::read_to_end(&mut entry, &mut out)?;
+            return Ok(out);
+        }
+    }
+    anyhow::bail!("{name} lacks {path}")
+}

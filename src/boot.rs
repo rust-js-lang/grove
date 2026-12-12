@@ -1,0 +1,87 @@
+use crate::inputs;
+use anyhow::{Result, ensure};
+use flate2::read::GzDecoder;
+use std::{
+    fs,
+    io::{BufWriter, Read, Write},
+    path::Path,
+};
+
+// A Linux newc archive consists of four-byte aligned records. Append to
+// Alpine's compressed initramfs, keeping source paths inside the guest.
+struct Archive<W: Write>(W);
+impl<W: Write> Archive<W> {
+    fn pad(&mut self, n: usize) -> Result<()> {
+        self.0.write_all(&[0; 3][..(4 - n % 4) % 4])?;
+        Ok(())
+    }
+    fn file(&mut self, name: &str, data: &[u8], mode: u32) -> Result<()> {
+        self.0.write_all(b"070701")?;
+        for v in [
+            0,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len().try_into()?,
+            0,
+            0,
+            0,
+            0,
+            (name.len() + 1).try_into()?,
+            0,
+        ] {
+            write!(self.0, "{v:08x}")?;
+        }
+        self.0.write_all(name.as_bytes())?;
+        self.0.write_all(&[0])?;
+        self.pad(111 + name.len())?;
+        self.0.write_all(data)?;
+        self.pad(data.len())
+    }
+}
+
+pub fn prepare(
+    inputs: &Path,
+    dir: &Path,
+    source: &[u8],
+    script: &str,
+    bun: bool,
+    nonce: &str,
+) -> Result<()> {
+    let image = inputs::read(inputs, "kernel")?;
+    ensure!(
+        &image[4..8] == b"zimg" && &image[24..28] == b"gzip",
+        "unexpected kernel"
+    );
+    let offset = u32::from_le_bytes(image[8..12].try_into()?) as usize;
+    let mut raw = Vec::new();
+    GzDecoder::new(&image[offset..]).read_to_end(&mut raw)?;
+    ensure!(raw.get(56..60) == Some(b"ARMd"), "invalid kernel image");
+    fs::write(dir.join("Image"), raw)?;
+    let mut init = Archive(BufWriter::new(fs::File::create(dir.join("ramdisk"))?));
+    let base = inputs::read(inputs, "base")?;
+    init.0.write_all(&base)?;
+    init.pad(base.len())?;
+    if bun {
+        for (package, path, dest) in [
+            ("bun", "package/bin/bun", "bin/bun"),
+            (
+                "cpp",
+                "usr/lib/libstdc++.so.6.0.33",
+                "usr/lib/libstdc++.so.6",
+            ),
+            ("gcc", "usr/lib/libgcc_s.so.1", "usr/lib/libgcc_s.so.1"),
+        ] {
+            init.file(dest, &inputs::member(inputs, package, path)?, 0o100755)?;
+        }
+    }
+    let start = include_str!("guest.sh").replace("@RESULT@", nonce);
+    init.file("grove-init", start.as_bytes(), 0o100755)?;
+    init.file("grove-job", script.as_bytes(), 0o100600)?;
+    init.file("source.tar", source, 0o100400)?;
+    init.file("TRAILER!!!", b"", 0)?;
+    init.0.flush()?;
+    Ok(())
+}

@@ -3,8 +3,8 @@
 This is the current design for Grove. [Architecture decision records](adr/README.md)
 explain how it evolved. Update this file when the design changes.
 
-**Status** — proposed architecture. The repository contains workflow examples
-and a local Git experiment. No runner, scheduler or VM backend has been deployed.
+**Status** — M1 in development. The local VM backend runs on Apple Silicon.
+Cluster features, Git hosting and production publishing remain design targets.
 
 Grove should shorten the time from editing Rust.js to finding a wrong answer.
 With an always-on coordinator, a developer can land a change from the MacBook, close the lid and return to
@@ -495,8 +495,12 @@ the same check on the same Mac starts from the original image.
 
 ### Execution boundary
 
-Prototype a fresh macOS VM per attempt on Apple Silicon. Start from a
-verified project-neutral image with a Grove guest helper. Give each attempt
+M1 uses a fresh ARM64 Linux guest per attempt on Apple Silicon through
+[Virtualization.framework](adr/0009-linux-guest.md). The host stages a pinned
+Alpine kernel and initramfs with a guest script, tools and input tar. A
+dedicated helper owns the VM and exits on supervisor loss. Verify the
+owner lock and remove staging files before reusing the slot. A macOS
+backend remains future work. Give each attempt
 private writable disks and VM state. Never update the template from a used
 guest. Run all workflow setup and post-job hooks inside the guest. No
 writable host mounts, host shell fallback, forwarded SSH agent, developer
