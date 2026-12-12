@@ -20,12 +20,24 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub fn empty(db: &rusqlite::Connection) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn load(db: &rusqlite::Connection) -> Result<Self> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS link_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), certificate BLOB NOT NULL, secret BLOB NOT NULL)")?;
-        if let Some(identity) = Self::existing(db)? {
-            return Ok(identity);
-        }
-        Self::new()?.persist(db)
+        // Never create a replacement key over a partial or pinned identity.
+        let tx = db.unchecked_transaction()?;
+        let identity = if Self::empty(&tx)? {
+            Self::new()?.persist(&tx)?
+        } else {
+            Self::existing(&tx)?.context("incomplete keys.db")?
+        };
+        tx.commit()?;
+        Ok(identity)
     }
 
     pub fn existing(db: &rusqlite::Connection) -> Result<Option<Self>> {

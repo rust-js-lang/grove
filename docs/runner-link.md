@@ -157,6 +157,12 @@ grove stage rust-js-compiler
 grove runner add mini-01 --listen 192.168.1.10:47731
 ```
 
+Use a fresh worker home or one already paired with this controller.
+Grove refuses to convert an identity used for manual connections. A
+previous controller may still need to recover a lost result even when the
+worker directory looks clean. Keep that home available for manual recovery.
+Choose a separate private directory by setting GROVE_HOME on the worker.
+
 For the combined profile, stage and request the workspace instead.
 
 ```sh

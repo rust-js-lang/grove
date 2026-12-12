@@ -102,7 +102,7 @@ fn command(
     // Every interpolated field has a restricted alphabet. No environment
     // variables, repository names or peer-supplied text enter the command.
     Ok(format!(
-        r#"(set -eu; umask 077; d=$(/usr/bin/mktemp -d "$HOME/.grove-download.XXXXXXXX"); trap 'if [ -d "$d" ]; then /bin/rm -f "$d/grove"; /bin/rmdir "$d"; fi' EXIT; cd "$d"; /usr/bin/curl -q -kfSs --noproxy '*' --http1.1 --proto '=https' --max-time 90 --max-filesize {size} --pinnedpubkey 'sha256//{pin}' -o grove 'https://{addr}/{request}'; echo '{digest}  grove' | /usr/bin/shasum -a 256 -c -; /usr/bin/codesign --verify ./grove; /bin/chmod 700 ./grove; ./grove pair '{addr}' {name} {request} '{controller}')"#,
+        r#"(set -eu; umask 077; d=$(/usr/bin/mktemp -d "$HOME/.grove-download.XXXXXXXX"); trap 'if [ -d "$d" ]; then /bin/rm -f "$d/grove"; /bin/rmdir "$d"; fi' EXIT; trap 'exit 1' HUP INT TERM; cd "$d"; /usr/bin/curl -q -kfSs --noproxy '*' --http1.1 --proto '=https' --max-time 90 --max-filesize {size} --pinnedpubkey 'sha256//{pin}' -o grove 'https://{addr}/{request}'; echo '{digest}  grove' | /usr/bin/shasum -a 256 -c -; /usr/bin/codesign --verify ./grove; /bin/chmod 700 ./grove; ./grove pair '{addr}' {name} {request} '{controller}')"#,
         size = binary.len()
     ))
 }
@@ -314,16 +314,56 @@ pub fn add(
     link::assign(root, pin, stream, Some(graph))
 }
 
-fn database(root: &Path) -> Result<Connection> {
+fn database(root: &Path, create: bool) -> Result<Connection> {
     ensure!(
         root.metadata()?.mode() & 0o077 == 0,
         "GROVE_HOME must be private for pairing"
     );
-    Connection::open(root.join("keys.db")).map_err(Into::into)
+    let mut flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+    if create {
+        flags |= rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    Ok(Connection::open_with_flags(root.join("keys.db"), flags)?)
+}
+
+// A transaction rolled back before creating either table leaves an
+// uninitialized database. Any existing schema must contain a real key.
+fn candidate(db: &Connection, pin: &[u8]) -> Result<Option<Identity>> {
+    if Identity::empty(db)? {
+        return Ok(None);
+    }
+    // A manual identity can owe a receipt after the VM and lease have
+    // disappeared. Pinning it would permanently strand the old controller.
+    ensure!(
+        paired(db)?,
+        "manual or incomplete keys.db, use a fresh GROVE_HOME for pairing"
+    );
+    check_controller(db, pin)?;
+    Ok(Some(
+        Identity::existing(db)?.context("missing existing identity")?,
+    ))
+}
+
+fn available(root: &Path) -> Result<()> {
+    ensure!(
+        !fs::read_dir(root)?.any(|entry| entry.map_or(true, |entry| entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"provision-"))),
+        "recover provisioning state before pairing"
+    );
+    for name in ["lease", "attempt", "provision.lease"] {
+        ensure!(
+            !runner::present(&root.join(name))?,
+            "recover outstanding worker state with the original coordinator before pairing"
+        );
+    }
+    Ok(())
 }
 
 pub fn controller(root: &Path) -> Result<Vec<u8>> {
-    let db = database(root)?;
+    let db =
+        database(root, false).context("no paired controller, supply its public certificate")?;
     db.query_row(
         "SELECT certificate FROM paired_controller WHERE singleton=1",
         [],
@@ -369,19 +409,28 @@ pub fn join(
     );
     let parent = root.parent().context("invalid GROVE_HOME")?;
     let offer = inspect(if root.exists() { root } else { parent }, request, name)?;
-    let identity = if root.join("keys.db").exists() {
+    let held = if runner::present(root)? {
         ensure!(
             root.metadata()?.mode() & 0o077 == 0,
             "GROVE_HOME must be private for pairing"
         );
-        let db = Connection::open_with_flags(
-            root.join("keys.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        check_controller(&db, &pin)?;
-        Identity::existing(&db)?.context("missing existing identity")?
+        Some(runner::lock(&root.join("slot.lock"))?)
     } else {
-        Identity::new()?
+        None
+    };
+    let previous = if held.is_some() {
+        available(root)?;
+        if runner::present(&root.join("keys.db"))? {
+            candidate(&database(root, false)?, &pin)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let identity = match previous {
+        Some(key) => key,
+        None => Identity::new()?,
     };
     ensure!(
         identity.certificate != pin,
@@ -415,10 +464,20 @@ pub fn join(
         root.metadata()?.mode() & 0o077 == 0,
         "GROVE_HOME must be private for pairing"
     );
-    let _slot = runner::lock(&root.join("slot.lock"))?;
-    let mut db = database(&root)?;
+    let _slot = match held {
+        Some(file) => file,
+        None => runner::lock(&root.join("slot.lock"))?,
+    };
+    // A previously absent home may have been created during confirmation.
+    available(&root)?;
+    let mut db = database(&root, true)?;
     let tx = db.transaction()?;
-    check_controller(&tx, &pin)?;
+    if let Some(prior) = candidate(&tx, &pin)? {
+        ensure!(
+            prior.certificate == identity.certificate,
+            "worker identity changed during pairing"
+        );
+    }
     tx.execute_batch("CREATE TABLE IF NOT EXISTS paired_controller(singleton INTEGER PRIMARY KEY CHECK(singleton=1),certificate BLOB NOT NULL)")?;
     let saved = identity.persist(&tx)?;
     ensure!(
@@ -453,9 +512,16 @@ pub fn join(
     link::serve(&root, identity, pin, stream, install)
 }
 
+fn paired(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='paired_controller')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn check_controller(db: &Connection, cert: &[u8]) -> Result<()> {
-    let paired:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='paired_controller')",[],|r|r.get(0))?;
-    if !paired {
+    if !paired(db)? {
         return Ok(());
     }
     let stored = db.query_row(
@@ -492,6 +558,26 @@ mod tests {
         assert_ne!(binding, context(&offer, b"controller", b"replacement")?);
         offer.request = "c".repeat(64);
         assert_ne!(binding, context(&offer, b"controller", b"worker")?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_empty_rolled_back_schema_can_create_an_identity() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+        assert!(controller(dir.path()).is_err());
+        assert!(!dir.path().join("keys.db").exists());
+        let mut db = database(dir.path(), true)?;
+        let tx = db.transaction()?;
+        Identity::new()?.persist(&tx)?;
+        tx.rollback()?;
+        drop(db);
+        let db = database(dir.path(), false)?;
+        assert!(candidate(&db, b"pin")?.is_none());
+        db.execute_batch("CREATE TABLE partial (name TEXT)")?;
+        assert!(candidate(&db, b"pin").is_err());
+        assert!(Identity::load(&db).is_err());
         Ok(())
     }
 

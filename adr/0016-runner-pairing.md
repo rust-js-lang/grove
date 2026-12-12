@@ -38,6 +38,11 @@ can leave a reserved name without an installed key. Never silently bind
 that name to a different key. The invitation can be consumed by an
 unrelated connection, so use a trusted private network. A hard kill of
 the bootstrap shell before installation can leave a private download.
+Existing manual keys cannot be adopted. A lost final receipt may leave
+only the old controller aware of the obligation to reconcile. Require
+a fresh identity or a matching stored controller. Hold the existing slot
+through confirmation and check again under the slot before committing.
+A rolled-back database with no schema permits a new attempt.
 No boot service, automatic scheduling or remote shell access is introduced.
 
 Verify with tests/pair.py, tests/qualification.py and tests/link.py,
