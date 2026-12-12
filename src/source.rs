@@ -19,6 +19,8 @@ fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Result<Vec<u8
         process::Stdio,
     };
     let mut command = Command::new("/usr/bin/git");
+    // Never pass the inherited reservation on to a configured file monitor.
+    command.args(["-c", "core.fsmonitor=false"]);
     if let Some(file) = slot {
         let fd = file.as_raw_fd();
         // Only alter the child's descriptor table. fcntl is async-signal-safe.
@@ -64,9 +66,11 @@ fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Result<Vec<u8
             .join()
             .map_err(|_| anyhow::anyhow!("snapshot reader failed"))??;
         ensure!(
-            status.success() && bytes.len() as u64 <= MAX,
-            "Git snapshot failed or exceeded 512 MiB"
+            bytes.len() as u64 <= MAX,
+            "git {} output exceeds 512 MiB",
+            args[0]
         );
+        ensure!(status.success(), "git {} failed ({status})", args[0]);
         Ok(bytes)
     })
 }

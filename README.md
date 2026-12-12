@@ -97,6 +97,14 @@ It verifies a shallow Git snapshot of HEAD inside the guest. It covers a
 subset of Rust.js CI. Browser tests, the rest of the corpus and historical
 comparisons need additional coverage.
 
+## Try a second runner process
+
+[Run a plan over loopback](docs/runner-link.md) with separate Grove homes
+and an explicit certificate on each side. The worker connects outbound,
+receives verified inputs in memory and runs disposable guests. Use
+`grove recover --listen IP:PORT WORKER.der` and reconnect the same worker
+to reconcile an interrupted assignment.
+
 ## Inspect or stop work
 
 - `grove status` lists recent runs. `grove status ID` includes the revision,
@@ -141,6 +149,7 @@ cargo test --locked
 ./build.sh
 python3 -B tests/m1.py
 python3 -B tests/benchmark.py ../rust-js
+python3 -B tests/link.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs"
 python3 -B tests/compiler.py ../rust-js
 python3 -B tests/typecheck.py ../rust-js
 python3 -B tests/workspace.py ../rust-js

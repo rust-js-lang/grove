@@ -19,6 +19,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0011](0011-attempt-receipts.md) | Fence cleanup and results by delivery | Accepted |
 | [0012](0012-offline-compiler.md) | Provision frozen Rust compiler builds | Accepted |
 | [0013](0013-workspace-inputs.md) | Prepare Linux workspace dependencies and a shallow guest repository | Accepted |
+| [0014](0014-runner-link.md) | Delegate one plan over a mutually authenticated connection | Accepted |
 
 ## Recording a decision
 

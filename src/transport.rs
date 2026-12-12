@@ -1,0 +1,210 @@
+//! Both sides pin the enrolled peer. No ambient system or public trust roots.
+use anyhow::{Context, Result, ensure};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+    server::WebPkiClientVerifier,
+};
+use std::{net::TcpStream, sync::Arc, time::Duration};
+
+const NAME: &str = "grove.invalid";
+const PROTOCOL: &[u8] = b"grove/1";
+pub struct Identity {
+    pub certificate: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl Identity {
+    pub fn load(db: &rusqlite::Connection) -> Result<Self> {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS link_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), certificate BLOB NOT NULL, secret BLOB NOT NULL)")?;
+        use rusqlite::OptionalExtension;
+        if let Some(identity) = db
+            .query_row(
+                "SELECT certificate,secret FROM link_identity WHERE singleton=1",
+                [],
+                |row| {
+                    Ok(Self {
+                        certificate: row.get(0)?,
+                        key: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+        {
+            return Ok(identity);
+        }
+        let fresh = Self::new()?;
+        db.execute(
+            "INSERT OR IGNORE INTO link_identity VALUES(1,?,?)",
+            rusqlite::params![&fresh.certificate, &fresh.key],
+        )?;
+        Ok(db.query_row(
+            "SELECT certificate,secret FROM link_identity WHERE singleton=1",
+            [],
+            |row| {
+                Ok(Self {
+                    certificate: row.get(0)?,
+                    key: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
+    pub fn new() -> Result<Self> {
+        let pair = rcgen::generate_simple_self_signed(vec![NAME.into()])?;
+        Ok(Self {
+            certificate: pair.cert.der().to_vec(),
+            key: pair.signing_key.serialize_der(),
+        })
+    }
+
+    fn private(&self) -> PrivateKeyDer<'static> {
+        PrivatePkcs8KeyDer::from(self.key.clone()).into()
+    }
+
+    fn chain(&self) -> Vec<CertificateDer<'static>> {
+        vec![self.certificate.clone().into()]
+    }
+
+    pub fn accept(
+        &self,
+        socket: TcpStream,
+        worker: &[u8],
+    ) -> Result<StreamOwned<ServerConnection, TcpStream>> {
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(roots(worker)?.into(), provider())
+                .build()?;
+        let mut config = ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(self.chain(), self.private())?;
+        config.alpn_protocols = vec![PROTOCOL.into()];
+        let mut session =
+            StreamOwned::new(ServerConnection::new(Arc::new(config))?, configure(socket)?);
+        session.conn.complete_io(&mut session.sock)?;
+        verify_peer(&session.conn, worker)?;
+        Ok(session)
+    }
+
+    pub fn connect(
+        &self,
+        socket: TcpStream,
+        coordinator: &[u8],
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+        let mut config = ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots(coordinator)?)
+            .with_client_auth_cert(self.chain(), self.private())?;
+        config.alpn_protocols = vec![PROTOCOL.into()];
+        let mut session = StreamOwned::new(
+            ClientConnection::new(Arc::new(config), NAME.try_into()?)?,
+            configure(socket)?,
+        );
+        session.conn.complete_io(&mut session.sock)?;
+        verify_peer(&session.conn, coordinator)?;
+        Ok(session)
+    }
+}
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+fn roots(peer: &[u8]) -> Result<RootCertStore> {
+    let mut trust = RootCertStore::empty();
+    trust.add(CertificateDer::from(peer))?;
+    Ok(trust)
+}
+fn configure(socket: TcpStream) -> Result<TcpStream> {
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+    socket.set_nodelay(true)?;
+    Ok(socket)
+}
+fn verify_peer(state: &rustls::CommonState, expected: &[u8]) -> Result<()> {
+    let peer = state
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .context("missing peer certificate")?;
+    ensure!(peer.as_ref() == expected, "peer certificate changed");
+    ensure!(
+        state.alpn_protocol() == Some(PROTOCOL),
+        "incompatible runner protocol"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    fn exchange(wrong_server: bool, wrong_worker: bool) -> Result<()> {
+        let server = Identity::new()?;
+        let worker = Identity::new()?;
+        let other = Identity::new()?;
+        let server_pin = if wrong_server { &other } else { &server };
+        let worker_pin = if wrong_worker { &other } else { &worker };
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| {
+            let service = scope.spawn(|| -> Result<()> {
+                let mut stream = server.accept(listener.accept()?.0, &worker_pin.certificate)?;
+                stream.write_all(b"lease")?;
+                stream.flush()?;
+                Ok(())
+            });
+            let mut channel = worker.connect(TcpStream::connect(addr)?, &server_pin.certificate)?;
+            let mut data = [0; 5];
+            channel.read_exact(&mut data)?;
+            assert_eq!(&data, b"lease");
+            service.join().unwrap()
+        })
+    }
+    #[test]
+    fn authenticated_child_process() {
+        if let Ok(address) = std::env::var("GROVE_TEST_LOOPBACK") {
+            let local = Identity::new().unwrap();
+            let addr: std::net::SocketAddr = address.parse().unwrap();
+            assert!(addr.ip().is_loopback());
+            let mut bootstrap = TcpStream::connect(addr).unwrap();
+            let server: Vec<u8> = crate::wire::receive(&mut bootstrap).unwrap();
+            crate::wire::send(&mut bootstrap, &local.certificate).unwrap();
+            let mut channel = local.connect(bootstrap, &server).unwrap();
+            let message: String = crate::wire::receive(&mut channel).unwrap();
+            assert_eq!(message, "probe");
+            crate::wire::send(&mut channel, &std::process::id()).unwrap();
+            return;
+        }
+        // The loopback test exchanges public fixtures before TLS. No such
+        // unauthenticated enrollment is offered by the production CLI.
+        let server = Identity::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "transport::tests::authenticated_child_process"])
+            .env(
+                "GROVE_TEST_LOOPBACK",
+                listener.local_addr().unwrap().to_string(),
+            )
+            .spawn()
+            .unwrap();
+        let (mut bootstrap, _) = listener.accept().unwrap();
+        crate::wire::send(&mut bootstrap, &server.certificate).unwrap();
+        let worker: Vec<u8> = crate::wire::receive(&mut bootstrap).unwrap();
+        let mut channel = server.accept(bootstrap, &worker).unwrap();
+        crate::wire::send(&mut channel, &"probe").unwrap();
+        let pid: u32 = crate::wire::receive(&mut channel).unwrap();
+        assert_eq!(pid, child.id());
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn only_enrolled_peers_exchange_work() {
+        exchange(false, false).unwrap();
+        assert!(exchange(true, false).is_err());
+        assert!(exchange(false, true).is_err());
+    }
+}

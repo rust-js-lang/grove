@@ -32,7 +32,12 @@ The coordinator selects a compatible runner through the in-process Runner
 interface. Only the local implementation knows the VM staging path. Each
 assignment carries its lease ID, source bytes, guest script, tool selection
 and timeout. Reconciliation clears attempts only for the reporting runner.
-The CLI supplies one local runner and holds one exclusive slot. Git
+The CLI defaults to one local runner. An optional
+[one-session link](adr/0014-runner-link.md) selects a worker by certificate
+fingerprint. The worker connects to the coordinator over mutually authenticated
+TLS, verifies inputs in memory and runs the same local VM implementation.
+Each process holds an exclusive slot in its own home. An unresolved remote
+lease needs that worker's authenticated cleanup acknowledgment. Git
 snapshot commands in run and stage inherit the lock, so a surviving Git
 child delays admission after supervisor loss. The timeout includes image
 preparation. The runner checks for cancellation and timeout between inputs
@@ -41,7 +46,7 @@ additional in-process implementations to check placement and stale receipts.
 
 `grove status ID` inspects a run and `grove cancel ID`
 requests cancellation. The sections below include future capabilities such
-as other toolchains, remote runners, scheduling, automatic triggers, GitHub
+as other toolchains, managed runner pools, scheduling, automatic triggers, GitHub
 translation and publication. The macOS/Rust examples describe those targets.
 
 ### Compiler verification

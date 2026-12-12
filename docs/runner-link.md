@@ -1,0 +1,81 @@
+# Try a runner connection on one Mac
+
+This experiment delegates one plan to a second Grove process. Both processes
+stay in the foreground. Use a signed Grove binary on PATH, two terminals
+in the Rust.js checkout, and a trusted revision. The worker needs no
+checkout and no installed toolchains. Use separate private homes. These
+examples keep both homes in a newly created directory so deleting the test
+directory later leaves normal Grove state alone.
+
+In the first terminal, create the coordinator and print the directory
+to use in the second terminal.
+
+```sh
+pair=$(mktemp -d)
+echo "$pair"
+export GROVE_HOME="$pair/controller"
+grove identity > "$pair/controller.der"
+grove dev
+```
+
+In the second terminal, substitute the directory printed above.
+
+```sh
+pair=/path/printed/above
+export GROVE_HOME="$pair/worker"
+grove identity > "$pair/worker.der"
+```
+
+Each identity command writes a public certificate to stdout and prints its
+SHA-256 fingerprint on stderr. Verify the peer's file against the fingerprint
+with `shasum -a 256`. Keep each home's private `keys.db` on its original
+host. Neither a public certificate nor a fingerprint contains the private key.
+
+In the first terminal, start the one-shot listener.
+
+```sh
+grove run rust-js --listen 127.0.0.1:47731 "$pair/worker.der"
+```
+
+After the listener prints its address, connect from the second terminal
+within 90 seconds.
+
+```sh
+grove worker 127.0.0.1:47731 "$pair/controller.der"
+```
+
+Read the verdict on the coordinator. Use `grove status ID` with the printed
+run number to compare the receipt's runner with the worker fingerprint and
+check for `cleanup=verified`. The worker exits at the end of the plan.
+Start both commands again for the next plan. For a staged profile, run
+`grove stage NAME` on the coordinator before starting the listener.
+
+## If the link breaks
+
+Use `grove cancel ID` in the coordinator home to stop an active job. If
+either process crashes, wait for the other to exit. Run the following on
+the coordinator and repeat the same worker command in the second terminal.
+
+```sh
+grove recover --listen 127.0.0.1:47731 "$pair/worker.der"
+```
+
+Recovery does not launch a job. Confirm verified cleanup before starting
+a fresh run. A local recovery cannot clear a remote lease. Preserve both
+homes if either end reports uncertain ownership.
+
+## Boundaries
+
+Only use peers trusted to receive the full source snapshot and return
+truthful results. The coordinator opens one TCP listener per invocation.
+The first incoming connection consumes that listener, even if authentication
+fails. The worker accepts no inbound connections. To test across two Macs,
+install the same signed build on each, exchange only public certificates
+through an authenticated channel and use the coordinator's reachable private
+IP on both commands. Restrict access to that port to the expected worker.
+Transfer time and memory use grow with the staged inputs. The worker allows
+1 GiB of pinned boot and tool inputs and 512 MiB per assignment blob.
+
+The loopback test cannot validate a Mini's virtualization entitlement,
+capacity, firewall, sleep behavior or restart policy. Automatic enrollment,
+persistent service and scheduling across a pool remain future work.

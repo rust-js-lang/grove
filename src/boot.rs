@@ -43,7 +43,7 @@ impl<W: Write> Archive<W> {
 }
 
 pub fn prepare(
-    inputs: &Path,
+    inputs: &inputs::Store,
     dir: &Path,
     job: &crate::runner::Attempt<'_>,
     nonce: &str,
@@ -80,7 +80,7 @@ pub fn prepare(
         init.file("modules.tgz", data, 0o100400)?;
         for (name, hash, _) in crate::compiler::pins(crate::javascript::NODE) {
             check()?;
-            let bytes = fs::read(inputs.join("js").join(name))?;
+            let bytes = inputs.bytes(&format!("js/{name}"))?;
             ensure!(inputs::digest(&bytes) == hash, "corrupt Node input {name}");
             init.file(&format!("node-{name}"), &bytes, 0o100400)?;
         }
@@ -90,7 +90,7 @@ pub fn prepare(
         init.file("vendor.tar", data, 0o100400)?;
         for (name, hash, _) in crate::compiler::pins(crate::compiler::GUEST) {
             check()?;
-            let bytes = fs::read(inputs.join("rust").join(name))?;
+            let bytes = inputs.bytes(&format!("rust/{name}"))?;
             ensure!(
                 inputs::digest(&bytes) == hash,
                 "corrupt compiler input {name}"

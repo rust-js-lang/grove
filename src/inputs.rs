@@ -75,17 +75,38 @@ pub fn stage(dir: &Path, name: &str, hash: &str, url: &str, tmp: &Path) -> Resul
     ensure!(digest(&fs::read(path)?) == hash, "bad checksum for {name}");
     Ok(())
 }
-pub fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
+pub enum Store {
+    Disk(std::path::PathBuf),
+    Memory(std::collections::BTreeMap<String, Vec<u8>>),
+}
+impl Store {
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Disk(dir) => dir.join(name).is_file(),
+            Self::Memory(files) => files.contains_key(name),
+        }
+    }
+    pub fn bytes(&self, name: &str) -> Result<std::borrow::Cow<'_, [u8]>> {
+        Ok(match self {
+            Self::Disk(dir) => std::borrow::Cow::Owned(fs::read(dir.join(name))?),
+            Self::Memory(files) => {
+                std::borrow::Cow::Borrowed(files.get(name).context("missing assigned input")?)
+            }
+        })
+    }
+}
+pub fn read(dir: &Store, name: &str) -> Result<Vec<u8>> {
     let (_, hash, _) = INPUTS
         .iter()
         .find(|v| v.0 == name)
         .context("unknown input")?;
-    let data =
-        fs::read(dir.join(name)).with_context(|| format!("missing {name}, run grove dev"))?;
+    let data = dir
+        .bytes(name)
+        .with_context(|| format!("missing {name}, run grove dev"))?;
     ensure!(digest(&data) == *hash, "bad checksum for {name}");
-    Ok(data)
+    Ok(data.into_owned())
 }
-pub fn member(dir: &Path, name: &str, path: &str) -> Result<Vec<u8>> {
+pub fn member(dir: &Store, name: &str, path: &str) -> Result<Vec<u8>> {
     let input = read(dir, name)?;
     let mut tar = tar::Archive::new(MultiGzDecoder::new(&input[..]));
     tar.set_ignore_zeros(true);

@@ -160,6 +160,7 @@ pub trait Runner {
 
 pub struct Local<'a> {
     pub root: &'a Path,
+    pub inputs: inputs::Store,
     pub id: String,
 }
 
@@ -170,19 +171,19 @@ impl Runner for Local<'_> {
     fn supports(&self, bun: bool, rust: bool, js: bool) -> bool {
         if js
             && !crate::compiler::pins(crate::javascript::NODE)
-                .all(|(name, _, _)| self.root.join("inputs/js").join(name).is_file())
+                .all(|(name, _, _)| self.inputs.contains(&format!("js/{name}")))
         {
             return false;
         }
         if rust
             && !crate::compiler::pins(crate::compiler::GUEST)
-                .all(|(name, _, _)| self.root.join("inputs/rust").join(name).is_file())
+                .all(|(name, _, _)| self.inputs.contains(&format!("rust/{name}")))
         {
             return false;
         }
         inputs::INPUTS.iter().all(|(name, _, _)| {
             (!bun && (!rust || *name == "bun") && !matches!(*name, "kernel" | "base"))
-                || self.root.join("inputs").join(name).is_file()
+                || self.inputs.contains(name)
         })
     }
     fn reconcile(&self, pending: Option<&str>) -> Result<()> {
@@ -193,7 +194,7 @@ impl Runner for Local<'_> {
         let root = self.root;
         let runner = self.id.clone();
         let lease = job.id.to_owned();
-        let result = execute(root, job, cancel);
+        let result = execute(root, &self.inputs, job, cancel);
         let start = Instant::now();
         let cleanup = recover(root, Some(&lease));
         Receipt {
@@ -206,7 +207,12 @@ impl Runner for Local<'_> {
     }
 }
 
-fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outcome> {
+fn execute(
+    root: &Path,
+    inputs: &inputs::Store,
+    job: Attempt,
+    cancel: impl Fn() -> bool,
+) -> Result<Outcome> {
     let start = Instant::now();
     let dir = root.join("attempt");
     let mut journal = File::create_new(root.join("lease"))?;
@@ -225,9 +231,7 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
             None
         }
     };
-    let prepared = boot::prepare(&root.join("inputs"), &dir, &job, &nonce, &|| {
-        stop_reason().is_some()
-    });
+    let prepared = boot::prepare(inputs, &dir, &job, &nonce, &|| stop_reason().is_some());
     let prepare_ms = start.elapsed().as_millis();
     if let Some(status) = stop_reason() {
         return Ok(Outcome {

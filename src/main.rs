@@ -3,11 +3,15 @@ mod compiler;
 mod coordinator;
 mod inputs;
 mod javascript;
+mod link;
 mod plan;
 mod provision;
+mod remote;
 mod runner;
 mod script;
 mod source;
+mod transport;
+mod wire;
 use anyhow::{Context, Result, ensure};
 use runner::Runner;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
@@ -23,11 +27,30 @@ fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME | status [ID] | cancel ID | recover\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT COORDINATOR.der\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
-    let arg = args.next();
+    let arg = (command != "recover").then(|| args.next()).flatten();
+    let listen = if matches!(command.as_str(), "run" | "recover") {
+        match args.next().as_deref() {
+            None => None,
+            Some("--listen") => Some((
+                args.next().context("missing address")?.parse()?,
+                PathBuf::from(args.next().context("missing worker certificate")?),
+            )),
+            _ => anyhow::bail!("expected --listen ADDRESS WORKER.der"),
+        }
+    } else {
+        None
+    };
+    let peer = if command == "worker" {
+        Some(PathBuf::from(
+            args.next().context("missing coordinator certificate")?,
+        ))
+    } else {
+        None
+    };
     ensure!(args.next().is_none(), "unexpected argument");
     let resolve = |slot: Option<&fs::File>| -> Result<_> {
         let name = arg.as_deref().unwrap_or("check");
@@ -69,6 +92,17 @@ fn main() -> Result<()> {
         .create(&root)?;
     let root = root.canonicalize()?;
     let db = coordinator::open(&root)?;
+    if command == "identity" && arg.is_none() {
+        return link::export(&root);
+    }
+    if let Some(path) = peer {
+        let _slot = runner::lock(&root.join("slot.lock"))?;
+        return link::worker(
+            &root,
+            arg.context("missing coordinator address")?.parse()?,
+            &path,
+        );
+    }
     match command.as_str() {
         "status" => return coordinator::status(&db, arg.map(|n| n.parse()).transpose()?),
         "cancel" => return coordinator::cancel(&db, arg.context("specify run ID")?.parse()?),
@@ -84,6 +118,7 @@ fn main() -> Result<()> {
     let slot = runner::lock(&root.join("slot.lock"))?;
     let local = runner::Local {
         root: &root,
+        inputs: inputs::Store::Disk(root.join("inputs")),
         id: coordinator::identity(&db)?,
     };
     coordinator::reconcile(&local, &db)?;
@@ -117,8 +152,17 @@ fn main() -> Result<()> {
         let pack = (arg.as_deref() == Some("rust-js-check"))
             .then(|| src.pack(&slot))
             .transpose()?;
-        return coordinator::run(
-            &[&local],
+        let remote = listen
+            .map(|(addr, path)| link::listen(&root, addr, &path, Some(&graph)))
+            .transpose()?;
+        let selected: &dyn Runner = if let Some(ref target) = remote {
+            coordinator::reconcile(target, &db)?;
+            target
+        } else {
+            &local
+        };
+        let result = coordinator::run(
+            &[selected],
             &db,
             &src,
             &graph,
@@ -128,8 +172,25 @@ fn main() -> Result<()> {
                 git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
             },
         );
+        if let Some(target) = remote {
+            let _ = target.close();
+        }
+        return result;
     }
     if command == "recover" {
+        if let Some((addr, path)) = listen {
+            let target = link::listen(&root, addr, &path, None)?;
+            coordinator::reconcile(&target, &db)?;
+            target.close()?;
+        }
+        let unresolved: i64 =
+            db.query_row("SELECT COUNT(*) FROM attempts WHERE clean=0", [], |row| {
+                row.get(0)
+            })?;
+        ensure!(
+            unresolved == 0,
+            "remote teardown pending, reconnect the assigned runner"
+        );
         println!("cleanup=verified");
         return Ok(());
     }

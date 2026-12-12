@@ -256,6 +256,49 @@ mod tests {
     }
 
     #[test]
+    fn workspace_bin_materialization_and_recipe() {
+        fn snapshot(target: Option<(&str, u32)>) -> Source {
+            let mut archive = tar::Builder::new(Vec::new());
+            let files = [
+                ("package.json", r#"{"bin":{"tool":"./tool.js"}}"#, 0o644),
+                ("bun.lock", "lock", 0o644),
+            ];
+            for (path, data, mode) in files
+                .into_iter()
+                .chain(target.map(|(data, mode)| ("tool.js", data, mode)))
+            {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(mode);
+                archive
+                    .append_data(&mut header, path, data.as_bytes())
+                    .unwrap();
+            }
+            Source {
+                tar: archive.into_inner().unwrap(),
+                revision: "test".into(),
+                files: Default::default(),
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let original = snapshot(Some(("one", 0o755)));
+        let staged = recipe(&original, Some(tmp.path())).unwrap();
+        assert_eq!(key(&original).unwrap(), staged);
+        let tool = tmp.path().join("tool.js");
+        assert_eq!(fs::read_to_string(&tool).unwrap(), "one");
+        assert_eq!(tool.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+        for changed in [("one", 0o644), ("two", 0o755)] {
+            assert_ne!(key(&snapshot(Some(changed))).unwrap(), staged);
+        }
+        assert!(
+            key(&snapshot(None))
+                .unwrap_err()
+                .to_string()
+                .contains("missing workspace executable")
+        );
+    }
+
+    #[test]
     fn only_stage_relative_links_within_workspace() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
