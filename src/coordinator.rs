@@ -645,4 +645,96 @@ mod tests {
         assert_eq!(states()?, "a1b1a1b1a1");
         Ok(())
     }
+
+    #[test]
+    fn parallel_corpus_parts_verify_their_own_titles_and_receive_all_inputs() -> Result<()> {
+        struct Part<'a>(Parallel<'a>, &'static str);
+        impl Runner for Part<'_> {
+            fn id(&self) -> &str {
+                self.0.id()
+            }
+            fn supports(&self, bun: bool, rust: bool, js: bool) -> bool {
+                bun && rust && js
+            }
+            fn reconcile(&self, _: Option<&str>) -> Result<()> {
+                Ok(())
+            }
+            fn dispatch(&self, job: runner::Attempt, cancel: &dyn Fn() -> bool) -> runner::Receipt {
+                assert_eq!(job.bundles.vendor, Some(b"vendor".as_slice()));
+                assert_eq!(job.bundles.modules, Some(b"modules".as_slice()));
+                assert_eq!(job.bundles.git, Some(("abc", b"pack".as_slice())));
+                let mut receipt = self.0.dispatch(job, cancel);
+                receipt.result.as_mut().unwrap().log =
+                    format!("(pass) {}.rs\n 0 fail\nVerified 1 corpus cases\n", self.1);
+                receipt
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let db = open(dir.path())?;
+        let src = Source {
+            revision: "abc".into(),
+            tar: b"snapshot".to_vec(),
+            files: Default::default(),
+        };
+        let plan: Vec<_> = ["a", "b"]
+            .iter()
+            .map(|name| Node {
+                id: name.to_string(),
+                cases: vec![format!("{name}.rs")],
+                bun: true,
+                rust: true,
+                javascript: true,
+                commands: vec![crate::plan::Command {
+                    location: "test".into(),
+                    run: "true".into(),
+                    env: Default::default(),
+                    required: vec![],
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let bundles = runner::Bundles {
+            vendor: Some(b"vendor"),
+            modules: Some(b"modules"),
+            git: Some(("abc", b"pack")),
+        };
+        let active = std::sync::atomic::AtomicUsize::new(0);
+        let peer = |id, name| {
+            Part(
+                Parallel {
+                    id,
+                    active: &active,
+                    stale: false,
+                },
+                name,
+            )
+        };
+        run(
+            &[&peer("east", "a"), &peer("west", "b")],
+            &db,
+            &src,
+            &plan,
+            bundles,
+        )?;
+        // The global union is still correct. Swapping the two receipts
+        // must fail each individual lease.
+        active.store(0, Ordering::SeqCst);
+        assert!(
+            run(
+                &[&peer("east", "b"), &peer("west", "a")],
+                &db,
+                &src,
+                &plan,
+                bundles
+            )
+            .is_err()
+        );
+        let count: i64 = db.query_row(
+            "select count(*) from attempts where state='failed' and clean=1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 2);
+        Ok(())
+    }
 }

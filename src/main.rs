@@ -56,7 +56,7 @@ fn cli() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-tests --file NAME.test.ts ... [--runner NAME IP:PORT]\ngrove run rust-js-cases (--all | (--case NAME.rs ... | --shard INDEX/COUNT) [--with-controls]) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-tests --file NAME.test.ts ... [--runner NAME IP:PORT]\ngrove run rust-js-cases (--all | (--case NAME.rs ... | --shard INDEX/COUNT) [--with-controls]) [--parts N] [--runner NAME IP:PORT]\ngrove run rust-js-cases SELECTION --parts N [--local] --pool IP:PORT NAME...\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -140,11 +140,21 @@ fn cli() -> Result<()> {
     }
     let controls =
         all_cases || (selecting_cases && args.next_if(|s| s == "--with-controls").is_some());
+    let parts = if selecting_cases && args.next_if(|s| s == "--parts").is_some() {
+        let n = args
+            .next()
+            .context("missing part count")?
+            .parse::<usize>()?;
+        ensure!((2..=4).contains(&n), "select two to four parts");
+        n
+    } else {
+        1
+    };
+    let poolable = command == "run" && (builtin == Some("shards") || parts > 1);
     let mut named = None;
     let mut invitation = None;
     let mut pool = None;
-    let with_local =
-        command == "run" && builtin == Some("shards") && args.next_if(|s| s == "--local").is_some();
+    let with_local = poolable && args.next_if(|s| s == "--local").is_some();
     ensure!(
         !with_local || args.peek().is_some_and(|s| s == "--pool"),
         "--local requires --pool"
@@ -152,13 +162,17 @@ fn cli() -> Result<()> {
     let listen = if matches!(command.as_str(), "run" | "recover") {
         match args.next().as_deref() {
             None => None,
-            Some("--pool") if command == "run" && builtin == Some("shards") => {
+            Some("--pool") if poolable => {
                 let address = args.next().context("missing pool address")?.parse()?;
                 let names: Vec<_> = args.by_ref().collect();
                 let count = names.len() + usize::from(with_local);
                 ensure!(
                     (2..=4).contains(&count),
                     "select two to four distinct runners"
+                );
+                ensure!(
+                    parts == 1 || count == parts,
+                    "select one runner per corpus part"
                 );
                 for name in &names {
                     qualification::valid_name(name)?;
@@ -201,36 +215,19 @@ fn cli() -> Result<()> {
     };
     ensure!(args.next().is_none(), "unexpected argument");
     let resolve = |slot: Option<&fs::File>| -> Result<_> {
-        let name = if controls {
-            "corpus"
-        } else {
-            builtin.or(arg.as_deref()).unwrap_or("check")
-        };
+        let name = builtin.or(arg.as_deref()).unwrap_or("check");
         let src = source::Source::capture(builtin.is_some(), slot, sha.as_deref())?;
-        let mut graph = plan::compile(&src.files, name)?;
-        if matches!(builtin, Some("tests" | "cases")) && command != "stage" {
+        let mut graph = if selecting_cases {
+            cases.plan(&src, controls, all_cases, parts)?
+        } else {
+            plan::compile(&src.files, name)?
+        };
+        if builtin == Some("tests") && command != "stage" {
             ensure!(
                 graph.len() == 1 && graph[0].rust && graph[0].javascript,
                 "invalid workspace selection plan"
             );
-            if builtin == Some("tests") {
-                graph[0].test_files = tests.resolve(&src.tar)?;
-            } else {
-                graph[0].cases = cases.resolve(&src.tar)?;
-                if controls {
-                    graph[0].controls = cases::controls();
-                    let mode = if all_cases { "all" } else { "assigned" };
-                    graph[0]
-                        .commands
-                        .last_mut()
-                        .context("missing corpus command")?
-                        .env
-                        .insert("GROVE_CORPUS_MODE".into(), plan::Arg::Literal(mode.into()));
-                    let mut suite = test_files::Selection::default();
-                    suite.add("corpus.test.ts")?;
-                    graph[0].test_files = suite.resolve(&src.tar)?;
-                }
-            }
+            graph[0].test_files = tests.resolve(&src.tar)?;
         }
         Ok((src, graph))
     };
@@ -325,43 +322,6 @@ fn cli() -> Result<()> {
             None
         };
         let (src, graph) = resolve(Some(&slot))?;
-        if let Some((addr, names)) = pool {
-            ensure!(
-                graph.iter().all(|n| n.bun
-                    && !n.rust
-                    && !n.javascript
-                    && n.needs.is_empty()
-                    && n.outputs.is_empty()
-                    && !n.barrier()),
-                "pool needs independent standalone jobs"
-            );
-            ensure!(
-                !with_local || local.supports(true, false, false),
-                "run grove dev for local inputs"
-            );
-            let build = link::build_digest()?;
-            let pins = names
-                .iter()
-                .map(|name| qualification::select(&db, name, &build, None, None))
-                .collect::<Result<Vec<_>>>()?;
-            let remotes = link::pool(&root, addr, pins, &graph)?;
-            let outcome = (|| -> Result<()> {
-                let mut workers: Vec<&dyn Runner> = Vec::new();
-                if with_local {
-                    workers.push(&local);
-                }
-                for worker in &remotes {
-                    coordinator::reconcile(worker, &db)?;
-                    workers.push(worker);
-                }
-                coordinator::run(&workers, &db, &src, &graph, Default::default())?;
-                Ok(())
-            })();
-            for worker in &remotes {
-                let _ = worker.close();
-            }
-            return outcome;
-        }
         let vendor = graph
             .iter()
             .any(|n| n.rust)
@@ -375,7 +335,7 @@ fn cli() -> Result<()> {
         let pack = matches!(builtin, Some("development" | "cases" | "tests"))
             .then(|| src.pack(&slot))
             .transpose()?;
-        let qualification_inputs = if named.is_some() || qualify.is_some() {
+        let qualification_inputs = if named.is_some() || qualify.is_some() || pool.is_some() {
             let build = link::build_digest()?;
             let env = vendor
                 .as_deref()
@@ -384,6 +344,62 @@ fn cli() -> Result<()> {
         } else {
             None
         };
+        let bundles = runner::Bundles {
+            vendor: vendor.as_deref(),
+            modules: modules.as_deref(),
+            git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
+        };
+        if let Some((addr, names)) = pool {
+            let corpus = parts > 1;
+            ensure!(
+                !corpus
+                    || (graph.len() == parts
+                        && bundles.git.is_some()
+                        && vendor.is_some()
+                        && modules.is_some()),
+                "incomplete corpus inputs"
+            );
+            ensure!(
+                graph.iter().all(|n| n.bun
+                    && n.rust == corpus
+                    && n.javascript == corpus
+                    && (!corpus || !n.cases.is_empty())
+                    && n.needs.is_empty()
+                    && n.outputs.is_empty()
+                    && !n.barrier()),
+                "pool needs independent jobs with matching tools"
+            );
+            ensure!(
+                !with_local || local.supports(true, corpus, corpus),
+                "stage the profile for local inputs"
+            );
+            let (build, environment, js) = qualification_inputs
+                .as_ref()
+                .context("missing build identity")?;
+            let pins = names
+                .iter()
+                .map(|name| {
+                    qualification::select(&db, name, build, environment.as_deref(), js.as_deref())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let remotes = link::pool(&root, addr, pins, &graph)?;
+            let outcome = (|| -> Result<()> {
+                let mut workers: Vec<&dyn Runner> = Vec::new();
+                if with_local {
+                    workers.push(&local);
+                }
+                for worker in &remotes {
+                    coordinator::reconcile(worker, &db)?;
+                    workers.push(worker);
+                }
+                coordinator::run(&workers, &db, &src, &graph, bundles)?;
+                Ok(())
+            })();
+            for worker in &remotes {
+                let _ = worker.close();
+            }
+            return outcome;
+        }
         let remote = if let Some(addr) = invitation {
             Some(pair::add(
                 &root,
@@ -430,17 +446,7 @@ fn cli() -> Result<()> {
             } else {
                 None
             };
-            let run = coordinator::run(
-                &[selected],
-                &db,
-                &src,
-                &graph,
-                runner::Bundles {
-                    vendor: vendor.as_deref(),
-                    modules: modules.as_deref(),
-                    git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
-                },
-            )?;
+            let run = coordinator::run(&[selected], &db, &src, &graph, bundles)?;
             Ok((compiler_proof, run))
         })();
         if let Some(ref target) = remote {

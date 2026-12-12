@@ -19,7 +19,7 @@ from files import select_args, verify_files
 from m1 import BINARY
 
 
-def check(root, repo, inputs, full, workspace):
+def check(root, repo, inputs, full, workspace, pool=False):
     tool = root / "grove"
     shutil.copy2(BINARY, tool)
     coordinator = root / "coordinator"
@@ -50,14 +50,17 @@ def check(root, repo, inputs, full, workspace):
     if full or workspace:
         shutil.copytree(inputs / "js", files / "js")
 
-    def connect(*args, runner=worker, exe=tool, ok=True, interrupt=False):
+    def connect(*args, runner=worker, exe=tool, ok=True, interrupt=False, cancel_pool=False):
         with subprocess.Popen([tool, *args], env=env(coordinator), cwd=repo,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as ctl:
             try:
                 assert select.select([ctl.stderr], [], [], 60)[0], "listener did not start"
                 listening = ctl.stderr.readline()
                 assert listening.startswith("Listening on 127.0.0.1:"), listening
-                assert fingerprint in listening
+                if "--pool" in args:
+                    assert "for 1 workers" in listening
+                else:
+                    assert fingerprint in listening
                 with subprocess.Popen([exe, "worker", listening.split()[2],
                                        coordinator.with_suffix(".der")], env=env(runner), cwd=root,
                                       text=True, stderr=subprocess.PIPE) as resp:
@@ -68,10 +71,20 @@ def check(root, repo, inputs, full, workspace):
                                 assert time.monotonic() < deadline and resp.poll() is None
                                 time.sleep(.01)
                             resp.kill()
+                        if cancel_pool:
+                            deadline = time.monotonic() + 90
+                            while True:
+                                rows = db.execute("select run,log from attempts where state='running'").fetchall()
+                                if len(rows) == 2 and all("Waiting for large guest slot" in row[1] for row in rows):
+                                    assert not any("Linux aarch64" in row[1] for row in rows)
+                                    cli("cancel", str(rows[0][0]))
+                                    break
+                                assert time.monotonic() < deadline and ctl.poll() is None, rows
+                                time.sleep(.1)
                         out, err = ctl.communicate(timeout=4300)
                         _, failure = resp.communicate(timeout=20)
                         assert (ctl.returncode == 0) == ok, (out, err, failure)
-                        assert (resp.returncode == 0) == ok, (out, err, failure)
+                        assert (resp.returncode == 0) == (ok or cancel_pool), (out, err, failure)
                         return out + err
                     finally:
                         if resp.poll() is None:
@@ -80,7 +93,12 @@ def check(root, repo, inputs, full, workspace):
                 if ctl.poll() is None:
                     ctl.kill()
 
+    large = Path(subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()) / "grove-large-guest.lock"
+
     def clean():
+        if large.exists():
+            with large.open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for home in [coordinator, worker, other]:
             allowed = {"history.db", "history.db-wal", "history.db-shm", "keys.db",
                        "slot.lock", "guest.lock"}
@@ -153,7 +171,10 @@ def check(root, repo, inputs, full, workspace):
                               (proof,)).fetchall() == [(fingerprint, "passed", 1)]
             print("Verified named compiler proof", status.strip(), flush=True)
 
-            def changed_bundle(directory, profile, *selection):
+            route = ["--local", "--pool", address, "mini-01"]
+            parts = ["rust-js-cases", "--all", "--parts", "2"]
+
+            def changed_bundle(directory, profile, *selection, placement=None):
                 # Preserve the lookup key but replace the archived content and
                 # trailer together, so the qualification digest must catch it.
                 original = root / "staged"
@@ -164,7 +185,7 @@ def check(root, repo, inputs, full, workspace):
                     digest = hashlib.sha256(data).hexdigest().encode()
                     for archive in original.glob("*.bundle"):
                         (directory / archive.name).write_bytes(data + archive.stem.encode() + digest)
-                    assert "qualify again" in cli("run", profile, *selection, *named[2:], ok=False)
+                    assert "qualify again" in cli("run", profile, *selection, *(placement or named[2:]), ok=False)
                 finally:
                     shutil.rmtree(directory)
                     original.rename(directory)
@@ -178,6 +199,7 @@ def check(root, repo, inputs, full, workspace):
                 assert "qualify again" in cli("run", "rust-js-cases", "--case", "adapter_drops.rs", *named[2:], ok=False)
                 assert "qualify again" in cli("run", "rust-js-cases", "--all", *named[2:], ok=False)
                 assert "qualify again" in cli("run", "rust-js-tests", *test_args, *named[2:], ok=False)
+                assert "qualify again" in cli("run", *parts, *route, ok=False)
                 print("Verified compiler-only capabilities and changed vendor refusal", flush=True)
             if workspace:
                 check_id, = db.execute("select workspace from workers").fetchone()
@@ -202,6 +224,51 @@ def check(root, repo, inputs, full, workspace):
                 report = connect("run", "rust-js-tests", *test_args, *named[2:])
                 print("Verified named test files", verify_files(report, chosen), flush=True)
                 clean()
+                if pool:
+                    changed_bundle(files / "rust", *parts, placement=route)
+                    changed_bundle(files / "js", *parts, placement=route)
+                    assert "duplicate" in cli("run", *parts, "--pool", address, "mini-01", "mini-01", ok=False)
+                    clean()
+                    # Hold the same account-wide lock as a running heavy VM.
+                    # Both helpers should remain cancellable before boot.
+                    with large.open() as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        connect("run", *parts, *route, ok=False, cancel_pool=True)
+                    last = " from attempts where run=(select max(id) from runs) order by id"
+                    assert db.execute("select state,clean" + last).fetchall() == [("cancelled", 1)] * 2
+                    clean()
+                    assert cases(connect(*named))
+                    clean()
+                    print("Verified pool grants, cancellation of two waiting owners and clean restart", flush=True)
+
+                    # Check independent discovery against the single-guest plan.
+                    single, = json.loads(cli("plan", "rust-js-cases", "--all"))
+                    graph = json.loads(cli("plan", *parts))
+                    connect("run", *parts, *route)
+                    clean()
+                    state, digest, plan = db.execute(
+                        "select state,digest,plan from runs join manifests on runs.id=manifests.run order by runs.id desc limit 1"
+                    ).fetchone()
+                    assert state == "passed" and hashlib.sha256(plan).hexdigest() == digest
+                    manifest = json.loads(plan)
+                    assert manifest[0] == graph and all(manifest[3:6])
+                    jobs = db.execute("select job,runner,state,clean,log" + last).fetchall()
+                    local, = db.execute("select name from identity").fetchone()
+                    assert [j[1] for j in jobs] == [local, fingerprint]
+                    assert sum("Waiting for large guest slot" in j[4] for j in jobs) == 1
+                    titles = []
+                    for i, (job, owner, state, clean_flag, log) in enumerate(jobs):
+                        assert (job, state, clean_flag) == (graph[i]["id"], "passed", 1)
+                        assert graph[i]["cases"] == single["cases"][i::2]
+                        assert graph[i].get("controls", []) == (single["controls"] if i == 0 else [])
+                        observed = passed_names(log)
+                        assert observed == sorted(graph[i]["cases"] + graph[i].get("controls", []))
+                        titles.extend(observed)
+                        print("Verified", job, owner, len(observed), "passing titles", flush=True)
+                    assert sorted(titles) == sorted(single["cases"] + single["controls"])
+                    assert cases(connect(*named))
+                    clean()
+                    print("Verified complete pooled corpus and fresh named guest", flush=True)
             assert "another certificate" in cli(*qualify[:-1], other.with_suffix(".der"), ok=False)
             assert "invalid public DER" in cli(*qualify[:-1], invalid, ok=False)
             assert status == cli("runners")
@@ -236,6 +303,9 @@ if __name__ == "__main__":
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--compiler", action="store_true")
     parser.add_argument("--workspace", action="store_true")
+    parser.add_argument("--pool", action="store_true", help="also run complete two-owner corpus")
     args = parser.parse_args()
+    if args.pool and not args.workspace:
+        parser.error("--pool requires --workspace")
     with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory), args.repo.resolve(), args.inputs.resolve(), args.compiler, args.workspace)
+        check(Path(directory), args.repo.resolve(), args.inputs.resolve(), args.compiler, args.workspace, args.pool)

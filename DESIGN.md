@@ -74,6 +74,14 @@ of case names and control titles against one unfiltered file receipt.
 Use `--all` for the complete corpus or append `--with-controls` to a
 selection. Repeated controls do not increase case coverage.
 
+[Partitioned corpus plans](adr/0024-corpus-pool.md) deal the sorted
+selection across two to four nodes. Only the first receives controls.
+A pool assigns one workspace-qualified owner per node for a single
+batch. Each receipt must account for its own titles. A worker exits
+after returning its receipt. Serial placement uses the same nodes.
+Large VM helpers across homes under one macOS account share an exclusive
+lock. Waiting for it consumes the job timeout and remains cancellable.
+
 Native comparisons in the corpus and compiler proof use an
 [ARM64 GNU Linux target](adr/0023-gnu-native.md). Each Rust guest verifies
 the loader and libraries before use. Explicit WASI targets pass through.

@@ -59,6 +59,64 @@ impl Selection {
         self.select(all)
     }
 
+    pub fn plan(
+        &self,
+        src: &crate::source::Source,
+        controls: bool,
+        all: bool,
+        parts: usize,
+    ) -> Result<Vec<crate::plan::Node>> {
+        use crate::plan::{self, Arg};
+        let names = self.resolve(&src.tar)?;
+        ensure!(
+            (1..=4).contains(&parts) && parts <= names.len(),
+            "more parts than selected cases"
+        );
+        let mut groups = vec![Vec::new(); parts];
+        for (i, name) in names.into_iter().enumerate() {
+            groups[i % parts].push(name);
+        }
+        let mut nodes = Vec::new();
+        for (i, cases) in groups.into_iter().enumerate() {
+            // Rust.js firstPart owns all controls. Later parts check only
+            // assigned basenames, so the union contains each title once.
+            let first = controls && i == 0;
+            let mut graph = plan::compile(&src.files, if first { "corpus" } else { "cases" })?;
+            ensure!(
+                graph.len() == 1 && graph[0].rust && graph[0].javascript,
+                "invalid corpus plan"
+            );
+            let mut node = graph.remove(0);
+            node.cases = cases;
+            let env = &mut node
+                .commands
+                .last_mut()
+                .context("missing corpus command")?
+                .env;
+            if parts > 1 {
+                let ordinal = i + 1;
+                node.id = format!("corpus-{ordinal}-of-{parts}");
+                if all {
+                    // The harness discovers its own full set independently.
+                    env.insert(
+                        "GROVE_CORPUS_SHARD".into(),
+                        Arg::Literal(format!("{ordinal}/{parts}")),
+                    );
+                }
+            }
+            if first {
+                node.controls = crate::cases::controls();
+                let mode = if all { "all" } else { "assigned" };
+                env.insert("GROVE_CORPUS_MODE".into(), Arg::Literal(mode.into()));
+                let mut suite = crate::test_files::Selection::default();
+                suite.add("corpus.test.ts")?;
+                node.test_files = suite.resolve(&src.tar)?;
+            }
+            nodes.push(node);
+        }
+        Ok(nodes)
+    }
+
     // Same sorted, one-based round robin as Rust.js scripts/shard.ts.
     fn select(&self, all: BTreeSet<String>) -> Result<Vec<String>> {
         if let Some((index, count)) = self.shard {

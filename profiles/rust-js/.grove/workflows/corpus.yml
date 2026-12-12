@@ -9,7 +9,9 @@ jobs:
           export PATH=/grove/native:$PATH LC_ALL=C
           export RUST_JS_COMPILER="$PWD/target/debug/rust-js"
           case "$GROVE_CORPUS_MODE" in
-            all) unset RUST_JS_CASES ;;
+            all) unset RUST_JS_CASES
+              if test -n "${GROVE_CORPUS_SHARD:-}"; then export RUST_JS_CASES="$GROVE_CORPUS_SHARD"; fi
+              ;;
             assigned)
               test -s /grove/cases
               export RUST_JS_CASES=1/1=/grove/cases

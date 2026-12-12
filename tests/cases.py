@@ -88,7 +88,7 @@ def changed_control(mac, root, revision):
     assert cases(mac.verify("passed"))
 
 
-def proof(root, repo, inputs, selected, revision=None):
+def proof(root, repo, inputs, selected, revision=None, serial=False):
     mac = Mac(root, repo, inputs)
     before = snapshot(mac)
     revision = revision or before[0]
@@ -134,7 +134,27 @@ def proof(root, repo, inputs, selected, revision=None):
         assert plan("--shard", f"{i+1}/7") == current[i::7]
     a, b = current[:2]
     assert plan("--case", "test/corpus/" + b, "--case", a) == [a, b]
-    for bad in [[], ["--with-controls"], ["--all", "--case", a], ["--all", "--shard", "1/1"],
+    for count in (2, 3, 4):
+        for choice, names, controlled in [
+            (["--all"], current, True),
+            (["--shard", "1/7", "--with-controls"], current[::7], True),
+            ([arg for name in reversed(current[:9]) for arg in ("--case", name)], current[:9], False),
+        ]:
+            graph = json.loads(mac.cli("plan", PROFILE, *pinned, *choice, "--parts", str(count)))
+            assert len(graph) == count
+            for i, node in enumerate(graph):
+                assert node["id"] == f"corpus-{i+1}-of-{count}"
+                assert node["cases"] == names[i::count]
+                assert node.get("controls", []) == (controls if controlled and i == 0 else [])
+                mode = node["commands"][-1]["env"].get("GROVE_CORPUS_SHARD")
+                assert mode == ({"Literal": f"{i+1}/{count}"} if choice == ["--all"] else None)
+    print("Verified 2/3/4 parts for complete, assigned and explicit selections", flush=True)
+    for bad in [[], ["--all", "--parts", "0"], ["--all", "--parts", "1"],
+                ["--all", "--parts", "5"], ["--all", "--parts", "bad"],
+                ["--case", a, "--parts", "2"], ["--all", "--parts", "2", "--local"],
+                ["--all", "--pool", "127.0.0.1:0", "east", "west"],
+                ["--all", "--parts", "3", "--pool", "127.0.0.1:0", "east", "west"],
+                ["--with-controls"], ["--all", "--case", a], ["--all", "--shard", "1/1"],
                 ["--all", "--with-controls"], ["--case", a, "--with-controls", "--with-controls"],
                 ["--case", "../../x.rs"], ["--case", "nonexistent-grove-test.rs"],
                 ["--case", a, "--case", a], ["--shard", "0/2"], ["--shard", "2/1"],
@@ -172,6 +192,20 @@ def proof(root, repo, inputs, selected, revision=None):
     assert cases(mac.verify("passed"))
     if "--all" in selected:
         changed_control(mac, root, revision)
+    if serial:
+        split = ["--shard", "2/1024", "--with-controls", "--parts", "2"]
+        graph = json.loads(mac.cli("plan", PROFILE, *pinned, *split))
+        mac.cli("run", PROFILE, *pinned, *split, timeout=7500)
+        report = mac.verify("passed")
+        assert passed_names(report) == sorted(current[1::1024] + controls)
+        assert json.loads(mac.row("select plan from manifests order by run desc limit 1")[0])[0] == graph
+        logs = mac.db.execute("select job,log from attempts where run=(select max(id) from runs) order by id").fetchall()
+        assert len(logs) == 2
+        for (job, log), node in zip(logs, graph):
+            assert job == node["id"] and passed_names(log) == sorted(node["cases"] + node.get("controls", []))
+        print("Verified serial partition receipts with controls exactly once", flush=True)
+        mac.cli("run", "rust-js")
+        assert cases(mac.verify("passed"))
     assert snapshot(mac) == before
 
 
@@ -179,6 +213,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", type=Path)
     parser.add_argument("inputs", type=Path)
+    parser.add_argument("--serial", action="store_true")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--shard")
     choice.add_argument("--all", action="store_true")
@@ -223,4 +258,4 @@ if __name__ == "__main__":
             print("Converted Rust.js to SHA-256", args.sha, flush=True)
         if args.sha:
             (repo / "test").mkdir(exist_ok=True)
-        proof(root, repo, args.inputs.resolve(), selection, args.sha)
+        proof(root, repo, args.inputs.resolve(), selection, args.sha, args.serial)

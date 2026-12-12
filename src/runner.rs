@@ -39,6 +39,76 @@ pub fn lock(path: &Path) -> Result<File> {
     Ok(f)
 }
 
+// Distinct homes on one Mac can be in the same pool. The VM owner
+// holds this account-wide lock through shutdown, even if its parent dies.
+// The supervisor still enforces cancellation and the original deadline.
+fn large_slot(parent: i32) -> Result<File> {
+    use std::os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    };
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // The helper has an empty environment. Ask Darwin for the login's
+    // private directory rather than accepting a caller-selected TMPDIR.
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    ensure!(
+        n > 1 && n <= buf.len(),
+        "no private macOS temporary directory"
+    );
+    let dir = Path::new(std::ffi::OsStr::from_bytes(&buf[..n - 1]));
+    let uid = unsafe { libc::geteuid() };
+    let meta = dir.symlink_metadata()?;
+    ensure!(
+        dir.is_absolute() && meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+        "unsafe large guest directory"
+    );
+    let path = dir.join("grove-large-guest.lock");
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .mode(0o600)
+        .open(&path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.uid() == uid
+            && meta.mode() & 0o077 == 0
+            && meta.len() == 0,
+        "invalid large guest lock"
+    );
+    let mut waiting = false;
+    loop {
+        ensure!(unsafe { libc::getppid() } == parent, "supervisor gone");
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if !waiting {
+                    println!("Waiting for large guest slot");
+                    waiting = true;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let current = path.symlink_metadata()?;
+    ensure!(
+        current.dev() == meta.dev() && current.ino() == meta.ino(),
+        "large guest lock changed"
+    );
+    Ok(file)
+}
+
 // Executed on the main thread of the single-purpose VM owner. Acquire
 // the lifetime lock before touching any attempt files, then check parentage.
 pub fn helper(parent: i32, large: bool) -> Result<()> {
@@ -47,6 +117,8 @@ pub fn helper(parent: i32, large: bool) -> Result<()> {
         parent > 1 && unsafe { libc::getppid() } == parent,
         "supervisor gone"
     );
+    let _large = large.then(|| large_slot(parent)).transpose()?;
+    ensure!(unsafe { libc::getppid() } == parent, "supervisor gone");
     // The framework dispatches until VM shutdown or the parent disappears.
     let code = unsafe { grove_boot(parent, large.into()) };
     bail!("guest startup failed ({code})")

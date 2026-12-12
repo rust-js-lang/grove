@@ -293,6 +293,9 @@ pub fn serve(
             ),
             "unsupported assignment"
         );
+        // Each pooled workspace owner receives exactly one part. Release
+        // it immediately after the receipt, even if a sibling needs an hour.
+        let last = pooled && assignment.vendor.is_some();
         let Some((source, vendor, modules, git)) = assignment.download(stream)? else {
             send(
                 stream,
@@ -301,6 +304,9 @@ pub fn serve(
                     lease: assignment.lease,
                 },
             )?;
+            if last {
+                return Ok(());
+            }
             continue;
         };
         let bundles = Bundles {
@@ -382,7 +388,7 @@ pub fn serve(
         )
         .context("return VM receipt")?;
         ensure!(clean, "cleanup requires reconciliation");
-        if crate::runner::STOP.load(Ordering::Relaxed) {
+        if last || crate::runner::STOP.load(Ordering::Relaxed) {
             return Ok(());
         }
     }

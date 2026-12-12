@@ -1,5 +1,6 @@
 """Check the built-in offline development profile against committed Rust.js."""
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -108,8 +109,19 @@ def faults(mac):
     mac.interrupt("SIGTERM", "rust-js-check", "large", "Compiling ")
     mac.cli("run", "rust-js")
     mac.verify("passed")
+    large = Path(subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()) / "grove-large-guest.lock"
+    with large.open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The orphan must exit and allow recovery while another owner
+        # still holds the account slot. No framework startup is needed.
+        mac.interrupt("crash", "rust-js-check", "large", "Waiting for large guest slot")
+        assert "Linux aarch64" not in mac.row("select log from attempts order by id desc")[0]
+    mac.cli("run", "rust-js")
+    mac.verify("passed")
     for mode in ("cancel", "helper", "crash"):
         mac.interrupt(mode, "rust-js-check", "large", "Linux aarch64")
+        with large.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         mac.cli("run", "rust-js")
         assert "tests across 4 files." in mac.verify("passed")
 

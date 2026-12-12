@@ -194,6 +194,17 @@ the passing titles against the selection. Missing cases and duplicate choices
 stop before launch. Use the same `--sha` for every shard in a series. A single guest has one hour for the
 selection, including setup. Use smaller shards for long runs.
 
+Append `--parts 2`, `--parts 3` or `--parts 4` after the selection to
+divide the sorted cases among fresh guests. Only the first runs requested
+controls. Each part needs at least one case. Without a pool the guests
+run sequentially and each builds the compiler. On one Mac, keep the
+single guest default unless you need separate job deadlines.
+
+```sh
+grove plan rust-js-cases --all --parts 2
+grove run rust-js-cases --shard 1/64 --with-controls --parts 2
+```
+
 To run a selection on a named worker, append `--runner NAME IP:PORT`.
 The worker needs a workspace proof and the usual worker connection.
 The [selection notes](docs/research/corpus-selection.md) describe
@@ -268,7 +279,14 @@ grove run rust-js-shards --pool 192.168.1.10:47731 mini-01 mini-02
 ```
 
 Use `grove run rust-js-shards` to run the same plan sequentially on the
-MacBook. The pool is opt-in and only supports these four independent jobs.
+MacBook. To [divide the corpus](docs/runner-link.md#divide-the-corpus)
+use one workspace-qualified runner per part. For a MacBook and one Mini,
+stage the corpus on the controller and connect the Mini as above.
+
+```sh
+grove stage rust-js-cases
+grove run rust-js-cases --all --parts 2 --local --pool 192.168.1.10:47731 mini-01
+```
 
 ## Inspect or stop work
 

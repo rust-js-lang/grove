@@ -286,6 +286,38 @@ To run all four jobs sequentially on this Mac, omit the pool entirely.
 grove run rust-js-shards
 ```
 
-The pool currently handles only this independent, standalone profile.
 Use `grove run rust-js` for the same focused suite in a single guest.
-Existing profiles keep their single-runner behavior.
+
+## Divide the corpus
+
+On the controller, stage `rust-js-cases` at the desired revision.
+Qualify each remote with `--workspace` using the same Grove build,
+Cargo environment and JavaScript bundle. Check `grove runners` and
+repeat qualification if these inputs change. Choose one of the following
+commands, then connect the named workers within the same 40-second window
+as for focused files.
+
+```sh
+grove plan rust-js-cases --all --parts 2
+grove run rust-js-cases --all --parts 2 --pool 192.168.1.10:47731 mini-01 mini-02
+grove run rust-js-cases --all --parts 2 --local --pool 192.168.1.10:47731 mini-01
+```
+
+Use two to four parts with exactly one owner each. The optional local
+owner goes first, followed by the listed names. Each part gets every
+Nth sorted case starting at its position. Requested controls run once
+on the first owner. You can also use a shard or a list of cases followed
+by optional `--with-controls` before `--parts`.
+
+Each owner builds in a fresh guest and returns its own receipt. A remote
+worker exits after that receipt even if another part is still running.
+Inspect and recover missing receipts as for the focused jobs above.
+Omit the pool for a serial replay of the same plan.
+
+Allow six virtual CPUs and 14 GiB per large guest. Use one owner per Mac.
+Large helpers sharing a macOS account take turns across Grove homes.
+The one-hour corpus deadline includes time waiting for this lock.
+The empty `grove-large-guest.lock` in Darwin's user temporary directory
+persists across runs. Leave it in place. Separate accounts on the same
+machine do not share the lock. Loopback tests exercise the protocol
+and serial execution on one Mac. Physical fleet performance is unmeasured.
