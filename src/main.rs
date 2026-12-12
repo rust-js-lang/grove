@@ -105,6 +105,7 @@ fn main() -> Result<()> {
     let proof = local.dispatch(
         runner::Attempt {
             id: "qualification",
+            progress: &|_| {},
             source: &[0; 1024],
             script: "/grove-bun --version",
             bun: true,

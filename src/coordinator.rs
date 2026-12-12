@@ -198,6 +198,14 @@ fn schedule(
         let receipt = selected.dispatch(
             runner::Attempt {
                 id: &lease.to_string(),
+                progress: &|log| {
+                    if let Err(err) = c.execute(
+                        "UPDATE attempts SET log=? WHERE id=? AND runner=? AND state='running'",
+                        params![log, lease, worker],
+                    ) {
+                        eprintln!("could not record progress for {lease}: {err}");
+                    }
+                },
                 source: &src.tar,
                 script: &script,
                 bun: node.bun,

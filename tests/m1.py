@@ -46,12 +46,23 @@ class Mac:
         return p.stdout
 
     def clean(self):
-        for entry in ("attempt", "lease"):
-            assert not os.path.lexists(self.home / entry), entry
-        with (self.home / "guest.lock").open() as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        allowed = {"inputs", "history.db", "history.db-shm", "history.db-wal",
+                   "slot.lock", "guest.lock"}
+        unexpected = {p.name for p in self.home.iterdir()} - allowed
+        assert not unexpected, unexpected
+        assert not list(self.home.rglob("*.part"))
+        for name in ("slot.lock", "guest.lock"):
+            with (self.home / name).open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         processes = subprocess.check_output(["ps", "-ax", "-o", "command="])
         assert os.fsencode(self.binary) + b" __vm" not in processes
+        assert os.fsencode(self.home / "provision-") not in processes
+        assert self.row("select count(*) from attempts where clean=0")[0] == 0
+        assert self.row("select count(*) from runs where state in ('running','quarantined')")[0] == 0
+
+    def probe(self):
+        self.cli("run", "probe")
+        assert "isolation-ok" in self.verify("passed")
 
     def verify(self, expected):
         run, state, digest, plan = self.row(
@@ -86,7 +97,17 @@ class Mac:
                 time.sleep(.6)
                 run = str(self.row("select id from runs where state='running'")[0])
                 assert "owns the local slot" in self.cli("recover", ok=False)
-                if mode == "crash":
+                while "slow-start" not in self.cli("status", run):
+                    assert time.monotonic() < until
+                    time.sleep(.1)
+                if mode == "helper":
+                    children = subprocess.check_output(["ps", "-ax", "-o", "pid=,ppid=,command="], text=True)
+                    helper, = [int(parts[0]) for line in children.splitlines()
+                               if len(parts := line.split(None, 2)) == 3
+                               and parts[1] == str(proc.pid)
+                               and parts[2] == f"{self.binary} __vm {proc.pid} small"]
+                    os.kill(helper, 9)
+                elif mode == "crash":
                     proc.kill()
                 else:
                     if mode == "fault":
@@ -95,6 +116,9 @@ class Mac:
                     self.cli("cancel", run)
                 log = proc.communicate(timeout=12)[0]
                 assert proc.returncode != 0, log
+                if mode in ("cancel", "helper"):
+                    self.verify("cancelled" if mode == "cancel" else "error")
+                    return
                 if mode == "fault":
                     assert "quarantined" in log and foreign.read_text() == "preserve", log
                     assert "unexpected file" in self.cli("run", "check", ok=False)
@@ -102,7 +126,7 @@ class Mac:
                     foreign.unlink()
                 self.cli("recover")
                 self.cli("recover")
-                self.verify("cancelled" if mode == "cancel" else "interrupted")
+                self.verify("interrupted")
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -170,7 +194,19 @@ jobs:
           test ! -e /sys/class/net/eth0
           if ps | grep '[s]leep 111'; then exit 1; fi
 """)
-    for name, script, limit in [("slow", "sleep 60", 75), ("timeout", "sleep 60", 2),
+    (workflows / "probe.yml").write_text("""version: 1
+jobs:
+  probe:
+    runs-on: [linux, arm64]
+    steps:
+      - run: |
+          for f in /tmp/token /root/token /bin/token /work/token /root/.profile; do
+            test ! -e "$f"
+          done
+          if ps | grep '[s]leep 111'; then exit 1; fi
+          echo isolation-ok
+""")
+    for name, script, limit in [("slow", "echo slow-start; sleep 60", 75), ("timeout", "sleep 60", 2),
                                 ("failed", "touch /root/token; exit 7", 10)]:
         (workflows / f"{name}.yml").write_text(f"""version: 1
 jobs:
@@ -178,7 +214,11 @@ jobs:
     runs-on: [linux, arm64]
     timeout-seconds: {limit}
     steps:
-      - run: {script}
+      - run: |
+          touch /tmp/token /root/token /bin/token /work/token /root/.profile
+          sleep 111 &
+          echo markers-created
+          {script}
   dependent:
     needs: [task]
     runs-on: [linux, arm64]
@@ -202,15 +242,19 @@ jobs:
             "commit", "-qm", "test")
     for name in ["failed", "timeout"]:
         assert "dependent skipped" in mac.cli("run", name, ok=False)
-        assert "forbidden" not in mac.verify(name)
-    for mode in ["cancel", "crash", "fault"]:
+        report = mac.verify(name)
+        assert "markers-created" in report and "forbidden" not in report
+        mac.probe()
+    for mode in ["cancel", "crash", "helper", "fault"]:
         mac.interrupt(mode)
+        mac.probe()
     mac.cli("run", "tools")
     mac.verify("passed")
     mac.cli("run", "check")
     report = mac.verify("passed")
     assert "marker=1" in report and "marker=2" in report
     assert report.count("cleanup=verified") == 3
+    mac.probe()
 
 
 if __name__ == "__main__":

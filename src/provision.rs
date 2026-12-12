@@ -41,6 +41,20 @@ pub fn leader() -> bool {
     unsafe { libc::getpgrp() == libc::getpid() }
 }
 
+fn alone() -> bool {
+    let pid = std::process::id() as libc::pid_t;
+    // Two entries suffice: only a group containing just this process is safe.
+    let mut members = [0 as libc::pid_t; 2];
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            pid,
+            members.as_mut_ptr().cast(),
+            std::mem::size_of_val(&members) as i32,
+        )
+    };
+    count == 1 && members[0] == pid
+}
+
 pub fn with_workspace(root: &Path, stage: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     ensure!(leader(), "missing provisioning process group");
     let mut token = [0u8; 16];
@@ -52,10 +66,22 @@ pub fn with_workspace(root: &Path, stage: impl FnOnce(&Path) -> Result<()>) -> R
     journal.sync_all()?;
     fs::create_dir(&dir)?;
     let outcome = stage(&dir);
-    // The normal path waits for each direct child. Failed or interrupted
-    // staging leaves the journal for reconciliation from a different group.
-    outcome?;
-    remove(root, &dir)
+    // Even an unsuccessful command must reap its children and remove scratch
+    // before returning. An uncertain group keeps the journal for recovery.
+    let cleanup = if alone() {
+        remove(root, &dir)
+    } else {
+        Err(anyhow::anyhow!(
+            "quarantined: provisioning group not empty or inaccessible"
+        ))
+    };
+    match (outcome, cleanup) {
+        (Err(original), Err(cleanup)) => {
+            Err(original.context(format!("provisioning cleanup: {cleanup:#}")))
+        }
+        (result, Ok(())) => result,
+        (Ok(()), Err(cleanup)) => Err(cleanup),
+    }
 }
 
 fn remove(root: &Path, dir: &Path) -> Result<()> {

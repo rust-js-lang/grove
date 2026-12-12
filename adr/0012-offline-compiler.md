@@ -47,7 +47,7 @@ updates require new pins. A lockfile change needs another stage.
 TempDir deletion alone misses SIGKILL. Record a random scratch identifier
 and process group before allocation. Put downloads, the archive checkout,
 host tools and Cargo home inside that reservation. On success wait for
-all tools and remove scratch before releasing the slot. After failure or
+all tools and remove scratch before releasing the slot. On an ordinary error verify that only the group leader remains and clean before returning the original error. After a crash or
 interruption reconcile on the next admission or explicit recovery. Probe
 group existence without sending a terminating signal. A live or uncertain
 group keeps the runner quarantined. Never infer ownership from a directory

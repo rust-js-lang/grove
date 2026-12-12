@@ -118,6 +118,7 @@ pub fn recover(root: &Path, expected: Option<&str>) -> Result<()> {
 }
 
 pub struct Attempt<'a> {
+    pub progress: &'a dyn Fn(&str),
     pub id: &'a str,
     pub source: &'a [u8],
     pub script: &'a str,
@@ -226,15 +227,45 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
-    let stdout = child.stdout.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let console = buffer.clone();
     let output = thread::spawn(move || {
-        let mut data = Vec::new();
-        stdout.take(2 * 1024 * 1024 + 1).read_to_end(&mut data)?;
-        Ok::<_, std::io::Error>(data)
+        let mut block = [0; 8192];
+        loop {
+            let n = stdout.read(&mut block)?;
+            if n == 0 {
+                break;
+            }
+            let mut data = console.lock().unwrap();
+            data.extend_from_slice(&block[..n]);
+            if data.len() > LIMIT {
+                break;
+            }
+        }
+        Ok::<_, std::io::Error>(())
     });
+    let mut published = 0;
+    let mut update = Instant::now();
     let (status, forced) = loop {
         if let Some(exit) = child.try_wait()? {
             break (exit, None);
+        }
+        let size = buffer.lock().unwrap().len();
+        if size > LIMIT {
+            let _ = child.kill();
+            break (child.wait()?, None);
+        }
+        if size > published && update.elapsed() >= Duration::from_millis(250) {
+            let data = buffer.lock().unwrap().clone();
+            let partial = String::from_utf8_lossy(&data).replace('\r', "");
+            // Only publish complete lines. The final receipt replaces this provisional log.
+            if let Some((lines, _)) = partial.rsplit_once('\n') {
+                (job.progress)(lines);
+            }
+            published = data.len();
+            update = Instant::now();
         }
         let cause = if STOP.load(Ordering::Relaxed) || cancel() {
             Some("cancelled")
@@ -249,10 +280,11 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
         }
         thread::sleep(Duration::from_millis(40));
     };
-    let data = output
+    output
         .join()
         .map_err(|_| anyhow::anyhow!("console reader failed"))??;
-    ensure!(data.len() <= 2 * 1024 * 1024, "console limit exceeded");
+    let data = buffer.lock().unwrap();
+    ensure!(data.len() <= LIMIT, "console limit exceeded");
     let mut log = String::from_utf8_lossy(&data).replace('\r', "");
     let state = if let Some(s) = forced {
         s

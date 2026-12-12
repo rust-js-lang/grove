@@ -8,7 +8,33 @@ import sys
 import tempfile
 import time
 
-from m1 import BINARY
+from m1 import BINARY, Mac
+
+
+def ordinary(directory, repo, inputs):
+    project = directory / "bad-manifest"
+    project.mkdir()
+    mac = Mac(directory, project, inputs)
+    mac.git("init", "-q")
+    for name in ("package.json","rust-toolchain.toml","Cargo.lock"):
+        (project / name).write_bytes(subprocess.check_output(
+            ["git", "show", "HEAD:" + name], cwd=repo))
+    (project / "Cargo.toml").write_text("[")
+    mac.git("add", ".")
+    mac.git("-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+            "commit", "-qm", "invalid manifest")
+    assert "cargo vendor" in mac.cli("stage", "rust-js-compiler", ok=False)
+    mac.clean()
+    kernel = mac.home / "inputs/kernel"
+    original = kernel.read_bytes()
+    kernel.write_bytes(b"corrupt")
+    assert "bad checksum for kernel" in mac.cli("dev", ok=False)
+    mac.clean()
+    kernel.write_bytes(original)
+    assert "cleanup=verified" in mac.cli("dev")
+    mac.clean()
+    print("Verified malformed manifest and checksum failure cleanup before recovery, clean restart")
 
 
 def check(root, repo, inputs):
@@ -55,5 +81,7 @@ def check(root, repo, inputs):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        ordinary(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
