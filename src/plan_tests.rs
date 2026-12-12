@@ -134,3 +134,21 @@ fn compiler_step_rejects_stale_output_when_compiler_writes_nothing() {
     );
     assert!(!file.exists());
 }
+
+#[test]
+fn workspace_requires_pinned_bun_before_a_single_install() {
+    let mut files = files();
+    let workflow = include_str!("../profiles/rust-js/.grove/workflows/types.yml");
+    files.insert(CHECK.into(), workflow.into());
+    let plan = compile(&files, "check").unwrap();
+    assert!(plan[0].javascript && plan[0].bun && !plan[0].rust);
+    let step = "      - tools:\n          javascript: {from: bun.lock}";
+    for invalid in [
+        workflow.replace("      - uses: ./.grove/actions/prepare", ""),
+        workflow.replace(step, &format!("{step}\n{step}")),
+        workflow.replace("bun.lock", "other.lock"),
+    ] {
+        files.insert(CHECK.into(), invalid);
+        assert!(compile(&files, "check").is_err());
+    }
+}

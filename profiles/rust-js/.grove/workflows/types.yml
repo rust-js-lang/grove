@@ -1,0 +1,10 @@
+version: 1
+jobs:
+  types:
+    runs-on: [linux, arm64]
+    timeout-seconds: 300
+    steps:
+      - uses: ./.grove/actions/prepare
+      - tools:
+          javascript: {from: bun.lock}
+      - run: bun run typecheck

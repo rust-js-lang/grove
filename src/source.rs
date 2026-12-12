@@ -20,6 +20,63 @@ fn git(args: &[&str]) -> Result<Vec<u8>> {
 }
 
 impl Source {
+    // Include only the selected commit and its tree. No other references,
+    // host Git settings, reflog or repository credentials enter the guest.
+    pub fn pack(&self) -> Result<Vec<u8>> {
+        use std::{io::Write, process::Stdio};
+        let ids = git(&[
+            "rev-list",
+            "--objects",
+            "--no-walk",
+            "--no-object-names",
+            &self.revision,
+        ])?;
+        let mut pack = Command::new("/usr/bin/git")
+            .args([
+                "pack-objects",
+                "-q",
+                "--stdout",
+                "--threads=1",
+                "--no-reuse-object",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        const MAX: u64 = 512 * 1024 * 1024;
+        let mut input = pack.stdin.take().unwrap();
+        let output = pack.stdout.take().unwrap();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || input.write_all(&ids));
+            let reader = scope.spawn(move || {
+                let mut bytes = Vec::new();
+                output.take(MAX + 1).read_to_end(&mut bytes)?;
+                Ok::<_, std::io::Error>(bytes)
+            });
+            let status = loop {
+                if let Some(status) = pack.try_wait()? {
+                    break status;
+                }
+                if crate::runner::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = pack.kill();
+                    pack.wait()?;
+                    anyhow::bail!("snapshot packing interrupted");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            };
+            writer
+                .join()
+                .map_err(|_| anyhow::anyhow!("snapshot writer failed"))??;
+            let bytes = reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("snapshot reader failed"))??;
+            ensure!(
+                status.success() && bytes.len() as u64 <= MAX,
+                "could not pack snapshot within guest budget"
+            );
+            Ok(bytes)
+        })
+    }
+
     pub fn capture(profile: bool) -> Result<Self> {
         let revision = String::from_utf8(git(&["rev-parse", "--verify", "HEAD^{commit}"])?)?
             .trim()
@@ -58,6 +115,14 @@ impl Source {
         }
         if profile {
             for (name, contents) in [
+                (
+                    ".grove/workflows/development.yml",
+                    include_str!("../profiles/rust-js/.grove/workflows/development.yml"),
+                ),
+                (
+                    ".grove/workflows/types.yml",
+                    include_str!("../profiles/rust-js/.grove/workflows/types.yml"),
+                ),
                 (
                     ".grove/workflows/compiler.yml",
                     include_str!("../profiles/rust-js/.grove/workflows/compiler.yml"),

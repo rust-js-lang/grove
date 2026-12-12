@@ -39,10 +39,10 @@ class Mac:
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, env=self.env)
 
-    def cli(self, *args, ok=True):
+    def cli(self, *args, ok=True, timeout=1500):
         p = subprocess.run([self.binary, *args], env=self.env, cwd=self.repo,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           timeout=1500, text=True)
+                           timeout=timeout, text=True)
         assert (p.returncode == 0) == ok, (args, p.stdout)
         return p.stdout
 
@@ -104,12 +104,12 @@ class Mac:
         assert "markers-created" in self.verify("timeout")
         assert self.row("select execute_ms from attempts order by id desc")[0] < 3000
 
-    def interrupt(self, mode):
-        with subprocess.Popen([self.binary, "run", "slow"], cwd=self.repo,
+    def interrupt(self, mode, profile="slow", size="small", marker="slow-start"):
+        with subprocess.Popen([self.binary, "run", profile], cwd=self.repo,
                               env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as proc:
             try:
-                until = time.monotonic() + 10
+                until = time.monotonic() + (60 if size == "large" else 10)
                 with (self.home / "guest.lock").open() as lock:
                     while True:
                         assert proc.poll() is None and time.monotonic() < until
@@ -122,7 +122,7 @@ class Mac:
                 time.sleep(.6)
                 run = str(self.row("select id from runs where state='running'")[0])
                 assert "owns the local slot" in self.cli("recover", ok=False)
-                while "slow-start" not in self.cli("status", run):
+                while marker not in self.cli("status", run):
                     assert time.monotonic() < until
                     time.sleep(.1)
                 if mode == "helper":
@@ -130,7 +130,7 @@ class Mac:
                     helper, = [int(parts[0]) for line in children.splitlines()
                                if len(parts := line.split(None, 2)) == 3
                                and parts[1] == str(proc.pid)
-                               and parts[2] == f"{self.binary} __vm {proc.pid} small"]
+                               and parts[2] == f"{self.binary} __vm {proc.pid} {size}"]
                     os.kill(helper, 9)
                 elif mode in ("SIGINT", "SIGTERM"):
                     proc.send_signal(getattr(signal, mode))

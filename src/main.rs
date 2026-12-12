@@ -2,6 +2,7 @@ mod boot;
 mod compiler;
 mod coordinator;
 mod inputs;
+mod javascript;
 mod plan;
 mod provision;
 mod runner;
@@ -22,7 +23,7 @@ fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage rust-js-compiler | plan NAME | run NAME | status [ID] | cancel ID | recover\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME | status [ID] | cancel ID | recover\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -31,13 +32,18 @@ fn main() -> Result<()> {
     let mut planned = None;
     if matches!(command.as_str(), "plan" | "run") {
         let name = arg.as_deref().unwrap_or("check");
-        let profile = matches!(name, "rust-js" | "rust-js-compiler");
+        let profile = matches!(
+            name,
+            "rust-js" | "rust-js-compiler" | "rust-js-types" | "rust-js-check"
+        );
         let src = source::Source::capture(profile)?;
         let graph = plan::compile(
             &src.files,
             match name {
                 "rust-js" => "check",
                 "rust-js-compiler" => "compiler",
+                "rust-js-types" => "types",
+                "rust-js-check" => "development",
                 _ => name,
             },
         )?;
@@ -69,7 +75,11 @@ fn main() -> Result<()> {
         "cancel" => return coordinator::cancel(&db, arg.context("specify run ID")?.parse()?),
         "dev" | "recover" if arg.is_none() => {}
         "run" => {}
-        "stage" if arg.as_deref() == Some("rust-js-compiler") => {}
+        "stage"
+            if matches!(
+                arg.as_deref(),
+                Some("rust-js-compiler" | "rust-js-types" | "rust-js-check")
+            ) => {}
         _ => anyhow::bail!("invalid invocation, see grove --help"),
     }
     let _slot = runner::lock(&root.join("slot.lock"))?;
@@ -80,10 +90,25 @@ fn main() -> Result<()> {
     coordinator::reconcile(&local, &db)?;
     if command == "stage" {
         let src = source::Source::capture(true)?;
-        plan::compile(&src.files, "compiler")?;
+        let graph = plan::compile(
+            &src.files,
+            match arg.as_deref() {
+                Some("rust-js-types") => "types",
+                Some("rust-js-check") => "development",
+                _ => "compiler",
+            },
+        )?;
         return provision::with_workspace(&root, |tmp| {
             inputs::install(&root.join("inputs"), tmp)?;
-            compiler::stage(&root, &src, tmp)
+            if graph.iter().any(|n| n.rust) {
+                compiler::stage(&root, &src, tmp)?;
+            }
+            if graph.iter().any(|n| n.javascript) {
+                let js = tmp.join("javascript");
+                fs::create_dir(&js)?;
+                javascript::stage(&root, &src, &js)?;
+            }
+            Ok(())
         });
     }
     if let Some((src, graph)) = planned {
@@ -92,7 +117,25 @@ fn main() -> Result<()> {
             .any(|n| n.rust)
             .then(|| compiler::bundle(&root, &src))
             .transpose()?;
-        return coordinator::run(&[&local], &db, &src, &graph, vendor.as_deref());
+        let modules = graph
+            .iter()
+            .any(|n| n.javascript)
+            .then(|| javascript::bundle(&root, &src))
+            .transpose()?;
+        let pack = (arg.as_deref() == Some("rust-js-check"))
+            .then(|| src.pack())
+            .transpose()?;
+        return coordinator::run(
+            &[&local],
+            &db,
+            &src,
+            &graph,
+            runner::Bundles {
+                vendor: vendor.as_deref(),
+                modules: modules.as_deref(),
+                git: pack.as_deref().map(|p| (src.revision.as_str(), p)),
+            },
+        );
     }
     if command == "recover" {
         println!("cleanup=verified");
@@ -106,7 +149,7 @@ fn main() -> Result<()> {
             source: &[0; 1024],
             script: "/grove-bun --version",
             bun: true,
-            vendor: None,
+            bundles: Default::default(),
             timeout: Duration::from_secs(30),
         },
         &|| false,

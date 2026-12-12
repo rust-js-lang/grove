@@ -98,6 +98,7 @@ pub struct Node {
     pub commands: Vec<Command>,
     pub bun: bool,
     pub rust: bool,
+    pub javascript: bool,
     pub outputs: Map<String, Ref>,
     pub timeout: u64,
 }
@@ -380,6 +381,25 @@ impl Planner<'_> {
                         .required
                         .extend(exports.values().cloned());
                     Slot::Action(exports)
+                }
+                (None, Some(t), None)
+                    if step.env.is_empty()
+                        && step.with.is_empty()
+                        && t.len() == 1
+                        && t.get("javascript").is_some_and(|r| r.from == "bun.lock") =>
+                {
+                    ensure!(
+                        node.bun && !node.javascript,
+                        "JavaScript dependencies require earlier Bun setup"
+                    );
+                    node.javascript = true;
+                    node.commands.push(Command {
+                        location: loc,
+                        run: include_str!("js-setup.sh").into(),
+                        required: vec![],
+                        env: Map::new(),
+                    });
+                    Slot::Direct(node.commands.len() - 1)
                 }
                 (None, Some(t), None)
                     if step.env.is_empty()

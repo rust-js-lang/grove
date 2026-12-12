@@ -1,14 +1,13 @@
 """Exercise SIGKILL between Cargo startup and publishing the vendor bundle."""
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 
-from m1 import BINARY, Mac
+from m1 import Mac
 
 
 def ordinary(directory, repo, inputs):
@@ -66,18 +65,19 @@ def interrupt(directory, repo, inputs):
             print("Clean interruption", sig.name, "leader", leader, flush=True)
 
 
-def check(root, repo, inputs):
-    shutil.copytree(inputs, root / "inputs")
-    env = dict(os.environ, GROVE_HOME=str(root))
-    proc = subprocess.Popen([BINARY, "stage", "rust-js-compiler"], env=env,
+def check(root, repo, inputs, profile="rust-js-compiler", marker="cargo-home/git"):
+    client = Mac(root, repo, inputs)
+    root = client.home
+    env = client.env
+    proc = subprocess.Popen([client.binary, "stage", profile], env=env,
                             cwd=repo, start_new_session=True)
     def recover():
-        return subprocess.run([BINARY, "recover"], env=env, text=True,
+        return subprocess.run([client.binary, "recover"], env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     try:
         deadline = time.monotonic() + 60
-        while not list(root.glob("provision-*/cargo-home/git")):
+        while not list(root.glob("provision-*/" + marker)):
             assert time.monotonic() < deadline and proc.poll() is None
             time.sleep(.05)
         group, token = (root / "provision.lease").read_text().split()
@@ -103,6 +103,9 @@ def check(root, repo, inputs):
         assert time.monotonic() < deadline, result
         time.sleep(.1)
     assert not work.exists() and not (root / "provision.lease").exists()
+    client.clean()
+    assert "cleanup=verified" in client.cli("dev")
+    client.clean()
     foreign = root / "provision-unowned"
     foreign.mkdir()
     assert recover().returncode and foreign.is_dir()
@@ -114,5 +117,9 @@ if __name__ == "__main__":
         ordinary(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
     with tempfile.TemporaryDirectory() as directory:
         interrupt(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
-    with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    for profile, marker in [("rust-js-compiler", "cargo-home/git"),
+                            ("rust-js-check", "cargo-home/git"),
+                            ("rust-js-types", "javascript/work/node_modules")]:
+        with tempfile.TemporaryDirectory() as directory:
+            check(Path(directory), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
+                  profile, marker)

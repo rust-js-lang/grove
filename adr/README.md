@@ -18,6 +18,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0010](0010-local-coordination.md) | Local durable coordination and reusable plans | Accepted |
 | [0011](0011-attempt-receipts.md) | Fence cleanup and results by delivery | Accepted |
 | [0012](0012-offline-compiler.md) | Provision frozen Rust compiler builds | Accepted |
+| [0013](0013-workspace-inputs.md) | Prepare Linux workspace dependencies and a shallow guest repository | Accepted |
 
 ## Recording a decision
 

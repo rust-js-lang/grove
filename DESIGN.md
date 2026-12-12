@@ -53,10 +53,26 @@ using the newly built binary. Resolve @rust-js/std from the same snapshot.
 Remove prior output and require a new nonempty regular JavaScript file.
 Require successful exits, nonempty stdout and byte-matching output streams.
 Provisioning journals a private directory and process group before staging.
-Recovery waits for the group to disappear before reclaiming that directory.
+On SIGINT or SIGTERM the supervisor reaps its active child and checks
+group membership before cleaning up. After a crash, recovery waits for
+the group to disappear before reclaiming that directory.
 Unmarked staging directories require inspection.
 The proof covers Bun and this Linux target. Node, bundled production JS and
 the complete project corpus remain additional gates.
+
+### Workspace verification
+
+The [workspace input design](adr/0013-workspace-inputs.md) supports
+`rust-js-types` for the project typecheck and `rust-js-check` for a
+combined compiler and workspace check. A JavaScript tools step follows
+Bun setup, resolves the installed dependency tree from the coordinator
+and supplies pinned Node 26. The combined job runs Git-dependent checks
+against a one-commit snapshot, with no remotes. A job can share build
+products between steps. Each new run installs everything afresh.
+Status includes provisional console output during execution. A busy history
+writer can cause a provisional update to be skipped. The runner reaps the
+VM and cleans its files before waiting to save the receipt. Only the
+terminal result and verified teardown can establish a pass.
 
 ## Contents
 

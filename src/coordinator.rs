@@ -110,11 +110,13 @@ pub fn run(
     c: &Connection,
     src: &Source,
     plan: &[Node],
-    vendor: Option<&[u8]>,
+    bundles: runner::Bundles,
 ) -> Result<()> {
     for node in plan.iter().filter(|n| !n.barrier()) {
         ensure!(
-            workers.iter().any(|w| w.supports(node.bun, node.rust)),
+            workers
+                .iter()
+                .any(|w| w.supports(node.bun, node.rust, node.javascript)),
             "no eligible Linux ARM64 runner for {}, run grove dev",
             node.id
         );
@@ -123,7 +125,13 @@ pub fn run(
         plan,
         inputs::INPUTS,
         inputs::digest(&src.tar),
-        vendor.map(|bytes| (crate::compiler::GUEST, inputs::digest(bytes))),
+        bundles.git.map(|(rev, p)| (rev, inputs::digest(p))),
+        bundles
+            .modules
+            .map(|bytes| (crate::javascript::NODE, inputs::digest(bytes))),
+        bundles
+            .vendor
+            .map(|bytes| (crate::compiler::GUEST, inputs::digest(bytes))),
         inputs::digest(include_bytes!("guest.sh")),
     ))?;
     let fingerprint = inputs::digest(&manifest);
@@ -136,7 +144,7 @@ pub fn run(
     tx.execute("INSERT INTO manifests VALUES(?,?)", params![run, manifest])?;
     tx.commit()?;
     println!("#{run} revision={} plan={fingerprint}", src.revision);
-    let outcome = schedule(workers, c, run, src, plan, vendor);
+    let outcome = schedule(workers, c, run, src, plan, bundles);
     let state = match &outcome {
         Ok(s) => *s,
         Err(_) => "quarantined",
@@ -158,7 +166,7 @@ fn schedule(
     run: i64,
     src: &Source,
     plan: &[Node],
-    vendor: Option<&[u8]>,
+    bundles: runner::Bundles,
 ) -> Result<&'static str> {
     let mut outputs = script::Outputs::new();
     let mut failed = BTreeSet::new();
@@ -186,7 +194,7 @@ fn schedule(
         let script = script::render(node, &outputs)?;
         let selected = workers
             .iter()
-            .find(|w| w.supports(node.bun, node.rust))
+            .find(|w| w.supports(node.bun, node.rust, node.javascript))
             .ok_or_else(|| anyhow::anyhow!("runner no longer available"))?;
         let worker = selected.id();
         let lease = c.query_row(
@@ -212,7 +220,11 @@ fn schedule(
                 source: &src.tar,
                 script: &script,
                 bun: node.bun,
-                vendor: vendor.filter(|_| node.rust),
+                bundles: runner::Bundles {
+                    git: bundles.git,
+                    vendor: bundles.vendor.filter(|_| node.rust),
+                    modules: bundles.modules.filter(|_| node.javascript),
+                },
                 timeout: Duration::from_secs(node.timeout),
             },
             &|| cancelled(c, run),
@@ -277,7 +289,7 @@ mod tests {
         fn id(&self) -> &str {
             self.0
         }
-        fn supports(&self, bun: bool, _rust: bool) -> bool {
+        fn supports(&self, bun: bool, _rust: bool, _js: bool) -> bool {
             !bun || self.1
         }
         fn reconcile(&self, _: Option<&str>) -> Result<()> {
@@ -329,10 +341,10 @@ mod tests {
         let first = Peer("a", true, false);
         let second = Peer("b", true, false);
         let stale = Peer("c", true, true);
-        assert!(run(&[&shell], &db, &src, &plan, None).is_err());
-        run(&[&shell, &first], &db, &src, &plan, None).unwrap();
-        run(&[&second], &db, &src, &plan, None).unwrap();
-        assert!(run(&[&stale], &db, &src, &plan, None).is_err());
+        assert!(run(&[&shell], &db, &src, &plan, Default::default()).is_err());
+        run(&[&shell, &first], &db, &src, &plan, Default::default()).unwrap();
+        run(&[&second], &db, &src, &plan, Default::default()).unwrap();
+        assert!(run(&[&stale], &db, &src, &plan, Default::default()).is_err());
         reconcile(&second, &db).unwrap();
         let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(count("SELECT count(DISTINCT digest) FROM runs"), 1);

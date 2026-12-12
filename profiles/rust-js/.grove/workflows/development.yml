@@ -1,0 +1,52 @@
+version: 1
+jobs:
+  check:
+    runs-on: [linux, arm64]
+    timeout-seconds: 2700
+    steps:
+      - uses: ./.grove/actions/prepare
+      - tools:
+          rust: {from: rust-toolchain.toml}
+      - run: |
+          git init -q
+          revision=$(cat /revision)
+          git unpack-objects -q </snapshot.pack
+          rm /snapshot.pack
+          echo "$revision" >.git/shallow
+          git update-ref HEAD "$revision"
+          git read-tree HEAD
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$revision"
+          echo "Verified guest revision $revision"
+      - tools:
+          javascript: {from: bun.lock}
+      - run: cargo build --frozen -j6
+      - run: |
+          export RUST_JS_COMPILER="$PWD/target/debug/rust-js"
+          test -x examples/vite-react/node_modules/.bin/rust-js
+          failed=0
+          check() {
+            echo "Running $*"
+            if "$@"; then echo "Passed $*"; else echo "Failed $*"; failed=1; fi
+          }
+          check bun run typecheck
+          check bun run fmt:check
+          suite() {
+            echo "Running bun test $*"
+            bun test "$@" >/tmp/suite.log 2>&1 || failed=1
+            cat /tmp/suite.log
+            grep -Eq '^ +[1-9][0-9]* pass$' /tmp/suite.log || failed=1
+            grep -Eq '^ +0 fail$' /tmp/suite.log || failed=1
+          }
+          suite ./test/runtime-option-identities.test.ts ./test/architecture-cleanups.test.ts ./test/architecture-formatting.test.ts ./test/architecture-mir.test.ts
+          grep -q 'tests across 4 files' /tmp/suite.log || failed=1
+          if grep -Eq '^ +[1-9][0-9]* (skip|todo)' /tmp/suite.log; then failed=1; fi
+          suite ./test/corpus.test.ts -t '^adapter_drops\.rs$'
+          grep -Eq '^\(pass\) adapter_drops\.rs( |$)' /tmp/suite.log || failed=1
+          check bun scripts/std-fresh.ts
+          check git diff --exit-code HEAD -- crates/rust-js-program/src/runtime/std_sites.js
+          check bun run --cwd examples/vite-react build
+          check cargo clippy --locked --all-targets -- -D warnings
+          check cargo test --locked
+          check cargo check --locked --target wasm32-wasip1 --workspace --exclude rust-js --exclude rust-js-lower --exclude rust-js-mir --exclude rust-js-jsx
+          exit "$failed"

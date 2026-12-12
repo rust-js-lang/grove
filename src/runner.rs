@@ -117,13 +117,20 @@ pub fn recover(root: &Path, expected: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Bundles<'a> {
+    pub git: Option<(&'a str, &'a [u8])>,
+    pub vendor: Option<&'a [u8]>,
+    pub modules: Option<&'a [u8]>,
+}
+
 pub struct Attempt<'a> {
     pub progress: &'a dyn Fn(&str),
     pub id: &'a str,
     pub source: &'a [u8],
     pub script: &'a str,
     pub bun: bool,
-    pub vendor: Option<&'a [u8]>,
+    pub bundles: Bundles<'a>,
     pub timeout: Duration,
 }
 
@@ -146,7 +153,7 @@ pub struct Receipt {
 // inputs. Coordinator paths and database handles never enter an assignment.
 pub trait Runner {
     fn id(&self) -> &str;
-    fn supports(&self, bun: bool, rust: bool) -> bool;
+    fn supports(&self, bun: bool, rust: bool, js: bool) -> bool;
     fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt;
     fn reconcile(&self, pending: Option<&str>) -> Result<()>;
 }
@@ -160,7 +167,13 @@ impl Runner for Local<'_> {
     fn id(&self) -> &str {
         &self.id
     }
-    fn supports(&self, bun: bool, rust: bool) -> bool {
+    fn supports(&self, bun: bool, rust: bool, js: bool) -> bool {
+        if js
+            && !crate::compiler::pins(crate::javascript::NODE)
+                .all(|(name, _, _)| self.root.join("inputs/js").join(name).is_file())
+        {
+            return false;
+        }
         if rust
             && !crate::compiler::pins(crate::compiler::GUEST)
                 .all(|(name, _, _)| self.root.join("inputs/rust").join(name).is_file())
@@ -209,7 +222,7 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
         job.source,
         job.script,
         job.bun,
-        job.vendor,
+        job.bundles,
         &nonce,
     )?;
     let prepare_ms = start.elapsed().as_millis();
@@ -218,11 +231,13 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
         .current_dir(&dir)
         .arg("__vm")
         .arg(std::process::id().to_string())
-        .arg(if job.vendor.is_some() {
-            "large"
-        } else {
-            "small"
-        })
+        .arg(
+            if job.bundles.vendor.is_some() || job.bundles.modules.is_some() {
+                "large"
+            } else {
+                "small"
+            },
+        )
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

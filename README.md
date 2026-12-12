@@ -70,6 +70,33 @@ successfully, print nonempty stdout and agree on stdout and stderr. The
 report includes compiler, JS and output hashes. This is one comparison
 from the corpus. It does not run the full Rust.js CI workflow.
 
+## Check the Rust.js workspace
+
+From the same checkout, run the typecheck or the combined
+[development check](profiles/rust-js/.grove/workflows/development.yml).
+
+```sh
+grove stage rust-js-types
+grove run rust-js-types
+
+grove stage rust-js-check
+grove run rust-js-check
+```
+
+Both jobs use the large VM described above. The combined stage includes
+the inputs for both individual profiles. Repeat it after changes to
+Cargo.lock, bun.lock, package manifests, workspace CLI entry points or
+pinned tool inputs. Restage once after upgrading from the two-file bundle
+format. Staging needs network access. Bun installs for Linux ARM64 with lifecycle
+scripts disabled. Each offline job gets a fresh copy of the modules.
+
+The combined check includes typechecking, formatting, Clippy, Rust tests,
+WASI compilation, standard library regeneration checks, the Vite React
+build, four Bun test files with project preload and one corpus case.
+It verifies a shallow Git snapshot of HEAD inside the guest. It covers a
+subset of Rust.js CI. Browser tests, the rest of the corpus and historical
+comparisons need additional coverage.
+
 ## Inspect or stop work
 
 - `grove status` lists recent runs. `grove status ID` includes the revision,
@@ -115,9 +142,11 @@ cargo test --locked
 python3 -B tests/m1.py
 python3 -B tests/benchmark.py ../rust-js
 python3 -B tests/compiler.py ../rust-js
+python3 -B tests/typecheck.py ../rust-js
+python3 -B tests/workspace.py ../rust-js
 ```
 
-The last three commands require Python 3.9+ for the test harness only.
+The Python commands require Python 3.9+ for the test harness only.
 They copy the binary into temporary installations. See the
 [Mac validation report](docs/m1.md) for offline commands and timings.
 Remote enrollment, Git hosting and publication are future milestones.

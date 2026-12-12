@@ -20,7 +20,7 @@ pub fn pins(data: &str) -> impl Iterator<Item = (&str, &str, &str)> {
 
 pub fn key(src: &Source) -> Result<String> {
     let lock = src.files.get("Cargo.lock").context("missing Cargo.lock")?;
-    Ok(inputs::digest(lock.as_bytes()))
+    Ok(inputs::digest(&serde_json::to_vec(&(lock, GUEST, HOST))?))
 }
 
 pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
@@ -30,7 +30,9 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     for (name, hash, url) in pins(GUEST).chain(pins(HOST)) {
         inputs::stage(&dir, name, hash, url, tmp)?;
     }
-    for (name, _, _) in pins(HOST) {
+    for (name, _, _) in
+        pins(HOST).chain(pins(GUEST).filter(|(name, _, _)| name.starts_with("rust-src-")))
+    {
         ensure!(
             crate::provision::run(
                 Command::new("/usr/bin/tar")
@@ -63,9 +65,13 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
             .env_clear()
             .env("HOME", tmp)
             .env("CARGO_HOME", tmp.join("cargo-home"))
+            // The pinned standard library workspace uses unstable Cargo features.
+            .env("RUSTC_BOOTSTRAP", "1")
             .env("RUSTC", tmp.join("bin/rustc"))
             .env("PATH", "/usr/bin:/bin")
-            .args(["vendor", "--locked", "--versioned-dirs", "../vendor/crates"])
+            .args(["vendor", "--locked", "--versioned-dirs", "--sync"])
+            .arg(tmp.join("lib/rustlib/src/rust/library/Cargo.toml"))
+            .arg("../vendor/crates")
             .stdout(fs::File::create_new(&stdout)?)
             .stderr(fs::File::create_new(&stderr)?),
     )?;
@@ -85,25 +91,14 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
     )?;
     let bundle = tmp.join("vendor.tar");
     pack(&vendor, &bundle)?;
-    let digest = inputs::digest(&fs::read(&bundle)?);
-    fs::rename(bundle, dir.join(format!("{digest}.tar")))?;
-    fs::write(tmp.join("index"), &digest)?;
-    fs::rename(tmp.join("index"), dir.join(&key))?;
-    println!("staged Cargo.lock={key} vendor={digest}");
+    let digest = inputs::publish(&bundle, &dir, &key)?;
+    println!("staged Cargo inputs={key} vendor={digest}");
     Ok(())
 }
 
 pub fn bundle(root: &Path, src: &Source) -> Result<Vec<u8>> {
     let dir = root.join("inputs/rust");
-    let digest = fs::read_to_string(dir.join(key(src)?))
-        .context("missing dependencies, run grove stage rust-js-compiler")?;
-    ensure!(
-        digest.len() == 64 && digest.bytes().all(|x| x.is_ascii_hexdigit()),
-        "bad bundle index"
-    );
-    let data = fs::read(dir.join(format!("{digest}.tar")))?;
-    ensure!(inputs::digest(&data) == digest, "corrupt Cargo bundle");
-    Ok(data)
+    inputs::bundle(&dir, &key(src)?, "Cargo bundle", "rust-js-compiler")
 }
 
 // Directory order, uid, timestamps and extended attributes must not
@@ -165,13 +160,21 @@ mod tests {
             tar: vec![],
             files: [("Cargo.lock".into(), "lock".into())].into(),
         };
-        let digest = inputs::digest(b"good");
-        fs::write(dir.join(key(&src).unwrap()), &digest).unwrap();
-        let archive = dir.join(format!("{digest}.tar"));
-        fs::write(&archive, "wrong").unwrap();
+        let archive = tmp.path().join("input");
+        let key = key(&src).unwrap();
+        for bytes in ["first", "good"] {
+            fs::write(&archive, bytes).unwrap();
+            inputs::publish(&archive, &dir, &key).unwrap();
+            assert_eq!(bundle(tmp.path(), &src).unwrap(), bytes.as_bytes());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        let stored = dir.join(format!("{key}.bundle"));
+        let mut bytes = fs::read(&stored).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&stored, &bytes).unwrap();
         assert!(bundle(tmp.path(), &src).is_err());
-        fs::write(archive, "good").unwrap();
-        assert_eq!(bundle(tmp.path(), &src).unwrap(), b"good");
+        bytes[0] ^= 1;
+        fs::write(stored, bytes).unwrap();
         src.files.insert("Cargo.lock".into(), "changed".into());
         assert!(bundle(tmp.path(), &src).is_err());
     }

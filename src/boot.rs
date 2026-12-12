@@ -48,7 +48,7 @@ pub fn prepare(
     source: &[u8],
     script: &str,
     bun: bool,
-    vendor: Option<&[u8]>,
+    bundles: crate::runner::Bundles,
     nonce: &str,
 ) -> Result<()> {
     let image = inputs::read(inputs, "kernel")?;
@@ -65,7 +65,19 @@ pub fn prepare(
     let base = inputs::read(inputs, "base")?;
     init.0.write_all(&base)?;
     init.pad(base.len())?;
-    if let Some(data) = vendor {
+    if let Some((revision, pack)) = bundles.git {
+        init.file("snapshot.pack", pack, 0o100400)?;
+        init.file("revision", revision.as_bytes(), 0o100400)?;
+    }
+    if let Some(data) = bundles.modules {
+        init.file("modules.tgz", data, 0o100400)?;
+        for (name, hash, _) in crate::compiler::pins(crate::javascript::NODE) {
+            let bytes = fs::read(inputs.join("js").join(name))?;
+            ensure!(inputs::digest(&bytes) == hash, "corrupt Node input {name}");
+            init.file(&format!("node-{name}"), &bytes, 0o100400)?;
+        }
+    }
+    if let Some(data) = bundles.vendor {
         init.file("vendor.tar", data, 0o100400)?;
         for (name, hash, _) in crate::compiler::pins(crate::compiler::GUEST) {
             let bytes = fs::read(inputs.join("rust").join(name))?;
@@ -76,7 +88,7 @@ pub fn prepare(
             init.file(name, &bytes, 0o100400)?;
         }
     }
-    if bun || vendor.is_some() {
+    if bun || bundles.vendor.is_some() {
         for (package, path, dest) in [
             ("bun", "package/bin/bun", "grove-bun"),
             (

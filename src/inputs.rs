@@ -99,3 +99,31 @@ pub fn member(dir: &Path, name: &str, path: &str) -> Result<Vec<u8>> {
     }
     anyhow::bail!("{name} lacks {path}")
 }
+
+// Publish the archive and its verification metadata in a single rename.
+// A restage of the same recipe replaces exactly one file. A crash before
+// the rename leaves only the journaled staging workspace to recover.
+pub fn publish(file: &Path, dir: &Path, key: &str) -> Result<String> {
+    use std::io::Write;
+    let hash = digest(&fs::read(file)?);
+    let mut output = fs::OpenOptions::new().append(true).open(file)?;
+    write!(output, "{key}{hash}")?;
+    output.sync_all()?;
+    crate::provision::active()?;
+    fs::rename(file, dir.join(format!("{key}.bundle")))?;
+    Ok(hash)
+}
+
+pub fn bundle(dir: &Path, key: &str, name: &str, hint: &str) -> Result<Vec<u8>> {
+    let mut bytes = fs::read(dir.join(format!("{key}.bundle")))
+        .with_context(|| format!("missing {name}, run grove stage {hint}"))?;
+    ensure!(bytes.len() > 128, "corrupt {name}");
+    let len = bytes.len() - 128;
+    ensure!(
+        &bytes[len..len + 64] == key.as_bytes()
+            && bytes[len + 64..] == *digest(&bytes[..len]).as_bytes(),
+        "corrupt {name}"
+    );
+    bytes.truncate(len);
+    Ok(bytes)
+}
