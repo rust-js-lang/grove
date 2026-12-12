@@ -1,0 +1,38 @@
+# Grove
+
+Grove's first job is to shorten the time from editing Rust.js to knowing the
+compiler still generates correct JavaScript. A developer on the MacBook should
+be able to run a focused check, land on main, close the lid, and return to a
+reproducible result from the minis. A GitHub outage should delay publication
+only.
+
+**Status** — architecture proposal and an offline Git experiment. No cluster
+services are installed and the current Rust.js workflow is unchanged.
+
+```mermaid
+flowchart TB
+    L["MacBook · worker-05<br/>editor, CLI, optional runner"]
+    A["Trusted agents on minis"]
+    G["worker-04 · Grove<br/>Git over SSH · run tracking · local CLI/API"]
+    Q["Existing agent-hub pool<br/>typed Rust.js jobs"]
+    W["Nine minis · 01–04 and 06–10<br/>warm clones · isolated checks · Forge"]
+    B["worker-10 · recovery copy"]
+    P["04 · separate publisher<br/>weekly review and approval"]
+    H["GitHub · public rust-js/main"]
+    L -->|bun run push| G
+    A --> G
+    G --> Q
+    W -->|claim| Q
+    W -->|receipts and logs| G
+    G -->|replicate| B
+    G -->|verified commit| P
+    P -->|fast forward| H
+```
+
+- [Cluster architecture and rollout](docs/architecture.md) covers placement, development, verification and recovery.
+- [Publishing Rust.js](docs/publication.md) describes the weekly checkpoint, divergence handling and cutover.
+- Run `sh tests/publication.sh` to simulate two weeks of development, a moving local main, private refs and conflicting public writes. It uses disposable local Git repositories only.
+
+The private **grove** repository contains the platform design and eventually
+its code. Rust.js keeps its own Git history. Its GitHub destination remains
+[rust-js-lang/rust-js](https://github.com/rust-js-lang/rust-js).
