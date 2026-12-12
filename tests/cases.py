@@ -1,5 +1,6 @@
 """Check deterministic corpus selection and genuine guest evidence."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -32,18 +33,20 @@ def receipts(root):
     print("Verified exact per-case receipt checks", flush=True)
 
 
-def proof(root, repo, inputs, selected):
+def proof(root, repo, inputs, selected, revision=None):
     mac = Mac(root, repo, inputs)
     before = snapshot(mac)
-    mac.cli("stage", PROFILE)
+    revision = revision or before[0]
+    pinned = ["--sha", revision]
+    mac.cli("stage", PROFILE, *pinned)
     mac.clean()
     assert "named workers require" in mac.cli("run", "cases", "--runner", "worker", "127.0.0.1:0", ok=False)
-    current = sorted(p[12:] for p in mac.git("ls-tree", "-r", "--name-only", "HEAD",
+    current = sorted(p[12:] for p in mac.git("--no-replace-objects", "ls-tree", "-r", "--name-only", revision,
                                             "--", "test/corpus").decode().splitlines()
                      if re.fullmatch(r"test/corpus/[^/]+[.]rs", p))
 
     def plan(*args):
-        nodes = json.loads(mac.cli("plan", PROFILE, *args))
+        nodes = json.loads(mac.cli("plan", PROFILE, *pinned, *args))
         assert len(nodes) == 1 and nodes[0]["javascript"] and nodes[0]["rust"]
         commands = "\n".join(step["run"] for step in nodes[0]["commands"])
         assert commands.index("cargo build --frozen") < commands.index("RUST_JS_CASES=1/1=/grove/cases")
@@ -63,13 +66,17 @@ def proof(root, repo, inputs, selected):
         mac.clean()
     print("Verified", len(current), "committed names and seven disjoint selections", flush=True)
     names = plan(*selected)
-    mac.cli("run", PROFILE, *selected, timeout=3750)
+    mac.cli("run", PROFILE, *pinned, *selected, timeout=3750)
     report = mac.verify("passed")
-    assert f"Verified guest revision {before[0]}" in report
+    assert f"Verified guest revision {revision}" in report
     assert f"Verified {len(names)} corpus cases" in report
     assert passed_names(report) == names
     manifest = json.loads(mac.row("select plan from manifests")[0])
     assert manifest[0][0]["cases"] == names
+    archive = mac.git("--no-replace-objects", "archive", "--format=tar", revision)
+    assert manifest[2] == hashlib.sha256(archive).hexdigest()
+    assert manifest[3][0] == revision
+    assert mac.row("select revision from runs") == (revision,)
     print("Matched guest evidence and manifest for", names, flush=True)
     mac.cli("run", "rust-js")
     assert cases(mac.verify("passed"))
@@ -81,10 +88,21 @@ if __name__ == "__main__":
     parser.add_argument("repo", type=Path)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--shard")
+    parser.add_argument("--sha")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         receipts(root)
         selection = ["--shard", args.shard] if args.shard else [
             "--case", "adapter_drops.rs", "--case", "adapter_size_hints.rs"]
-        proof(root, args.repo.resolve(), args.inputs.resolve(), selection)
+        repo = args.repo.resolve()
+        if args.sha:
+            # Keep the real checkout untouched. Only the private clone sees
+            # a replacement commit for the selected historical revision.
+            clone = root / "clone"
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--shared",
+                            "--no-checkout", "-q", repo, clone], check=True)
+            repo = clone
+            subprocess.run(["git", "replace", args.sha, "HEAD"], cwd=repo, check=True)
+            print("Pinned historical commit with local replacement", args.sha, flush=True)
+        proof(root, repo, args.inputs.resolve(), selection, args.sha)

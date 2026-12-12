@@ -20,7 +20,14 @@ pub(crate) fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Re
     };
     let mut command = Command::new("/usr/bin/git");
     // Never pass the inherited reservation on to a configured file monitor.
-    command.args(["-c", "core.fsmonitor=false"]);
+    // Read only local objects and never let a replace ref substitute
+    // another tree for the revision recorded in the receipt.
+    command.args([
+        "--no-replace-objects",
+        "--no-lazy-fetch",
+        "-c",
+        "core.fsmonitor=false",
+    ]);
     if let Some(file) = slot {
         let fd = file.as_raw_fd();
         // Only alter the child's descriptor table. fcntl is async-signal-safe.
@@ -75,6 +82,31 @@ pub(crate) fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Re
     })
 }
 
+pub fn revision(slot: Option<&std::fs::File>, requested: Option<&str>) -> Result<String> {
+    let target = match requested {
+        Some(sha) => {
+            ensure!(
+                matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "--sha requires a full commit object ID"
+            );
+            format!("{sha}^{{commit}}")
+        }
+        None => "HEAD^{commit}".to_owned(),
+    };
+    let resolved = String::from_utf8(git(slot, &["rev-parse", "--verify", &target], &[])?)?
+        .trim()
+        .to_owned();
+    if let Some(sha) = requested {
+        // Reject abbreviations in a SHA-256 repository, tag peeling,
+        // and resolution via a branch named after an absent object.
+        ensure!(
+            resolved.eq_ignore_ascii_case(sha),
+            "--sha must identify the commit itself"
+        );
+    }
+    Ok(resolved)
+}
+
 impl Source {
     pub fn pack(&self, slot: &std::fs::File) -> Result<Vec<u8>> {
         let ids = git(
@@ -101,11 +133,12 @@ impl Source {
         )
     }
 
-    pub fn capture(profile: bool, slot: Option<&std::fs::File>) -> Result<Self> {
-        let revision =
-            String::from_utf8(git(slot, &["rev-parse", "--verify", "HEAD^{commit}"], &[])?)?
-                .trim()
-                .to_owned();
+    pub fn capture(
+        profile: bool,
+        slot: Option<&std::fs::File>,
+        requested: Option<&str>,
+    ) -> Result<Self> {
+        let revision = revision(slot, requested)?;
         let tar = git(slot, &["archive", "--format=tar", &revision], &[])?;
         let mut files = Files::new();
         for e in tar::Archive::new(tar.as_slice()).entries()? {

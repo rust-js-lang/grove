@@ -25,6 +25,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0017](0017-parallel-standalone.md) | Dispatch independent standalone files across selected runners | Accepted |
 | [0018](0018-corpus-selection.md) | Record and verify exact Rust.js corpus membership | Accepted |
 | [0019](0019-workflow-inventory.md) | Inspect committed GitHub Actions definitions before shadow runs | Accepted |
+| [0020](0020-commit-replay.md) | Replay a full local commit without switching branches | Accepted |
 
 ## Recording a decision
 

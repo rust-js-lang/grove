@@ -18,7 +18,11 @@ or changing where they push.
 
 The local [coordinator](adr/0010-local-coordination.md) activates on demand.
 `grove dev` initializes state, stages checksum-pinned guest inputs and qualifies
-one runner. `grove plan NAME` and `grove run NAME` use a Git archive of HEAD.
+one runner. `grove plan NAME` and `grove run NAME` use a Git archive of HEAD
+by default. [Commit replay](adr/0020-commit-replay.md) selects a full
+local commit ID for inspection, staging, planning and execution.
+Grove ignores Git replacements and disables lazy fetching during
+snapshot reads. The working tree stays on the developer's branch.
 The built-in `rust-js` profile resolves Bun from the project's packageManager
 field and runs standalone runtime and architecture tests with an empty
 guest Bun configuration. It excludes the compiler-building preload and does

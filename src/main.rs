@@ -36,6 +36,14 @@ fn main() -> Result<()> {
     result
 }
 
+fn take_sha(
+    args: &mut std::iter::Peekable<impl Iterator<Item = String>>,
+) -> Result<Option<String>> {
+    args.next_if(|s| s == "--sha")
+        .map(|_| args.next().context("missing commit after --sha"))
+        .transpose()
+}
+
 fn cli() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     let mut command = args.next().unwrap_or_default();
@@ -47,17 +55,22 @@ fn cli() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove migrate inspect\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove migrate inspect [--sha COMMIT]\ngrove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nFor stage, plan and run, put [--sha COMMIT] immediately after NAME. Use a full local commit ID.\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
     if command == "migrate" {
         ensure!(
-            args.next().as_deref() == Some("inspect") && args.next().is_none(),
-            "usage: grove migrate inspect"
+            args.next().as_deref() == Some("inspect"),
+            "usage: grove migrate inspect [--sha COMMIT]"
+        );
+        let sha = take_sha(&mut args)?;
+        ensure!(
+            args.next().is_none(),
+            "usage: grove migrate inspect [--sha COMMIT]"
         );
         runner::signals();
-        return inspect::run();
+        return inspect::run(sha.as_deref());
     }
     if command == "pair" {
         let address = args
@@ -96,6 +109,11 @@ fn cli() -> Result<()> {
         Some("rust-js-check") => Some("development"),
         Some("rust-js-cases") => Some("cases"),
         _ => None,
+    };
+    let sha = if qualify.is_none() && matches!(command.as_str(), "run" | "stage" | "plan") {
+        take_sha(&mut args)?
+    } else {
+        None
     };
     let mut cases = cases::Selection::default();
     if matches!(command.as_str(), "run" | "plan") && builtin == Some("cases") {
@@ -170,7 +188,7 @@ fn cli() -> Result<()> {
     ensure!(args.next().is_none(), "unexpected argument");
     let resolve = |slot: Option<&fs::File>| -> Result<_> {
         let name = builtin.or(arg.as_deref()).unwrap_or("check");
-        let src = source::Source::capture(builtin.is_some(), slot)?;
+        let src = source::Source::capture(builtin.is_some(), slot, sha.as_deref())?;
         let mut graph = plan::compile(&src.files, name)?;
         if builtin == Some("cases") && command != "stage" {
             ensure!(

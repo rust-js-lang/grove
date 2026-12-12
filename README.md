@@ -8,7 +8,7 @@ in SQLite. Each runner owns at most one active guest.
 ## Try Rust.js
 
 Use an Apple Silicon Mac with Virtualization.framework, Xcode Command
-Line Tools and current stable Rust. From a clone of Grove, build and
+Line Tools, Git supporting --no-lazy-fetch and current stable Rust. From a clone of Grove, build and
 ad-hoc sign the executable with the virtualization entitlement. A plain
 `cargo build` leaves out the signing step.
 
@@ -43,6 +43,29 @@ It ignores uncommitted edits and leaves Rust.js workflows and remotes alone.
 It uses an empty Bun configuration to omit the compiler-building preload.
 This covers four standalone test files. The compiler, corpus and full CI
 gate remain outside this profile.
+
+## Replay a specific commit
+
+Use the full local commit ID from a previous run or capture it once
+before starting a series of checks. Put `--sha` immediately after the
+profile name, ahead of case selection and runner options.
+
+```sh
+revision=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')
+grove migrate inspect --sha "$revision"
+grove stage rust-js-cases --sha "$revision"
+grove plan rust-js-cases --sha "$revision" --shard 2/1024
+grove run rust-js-cases --sha "$revision" --shard 2/1024
+```
+
+Use trusted revisions only. Branch names, abbreviated IDs and tag objects
+are rejected. Without `--sha`, each command resolves HEAD independently.
+Grove ignores replacement refs, never switches branches and requires
+the selected Git objects locally. Staging can still download dependencies.
+Inspection reads raw Git blobs. Execution uses Git archives, including
+archive exclusions, and records the archive digest in the manifest.
+Replaying uses the installed Grove version and current worker grants.
+The [replay notes](docs/research/commit-replay.md) describe the limits.
 
 ## Build and verify the Rust.js compiler
 
@@ -117,14 +140,13 @@ begin with a letter, digit or underscore and end in .rs.
 The selected names are recorded in the run manifest. The guest builds
 the compiler and runs Rust.js's corpus harness, then compares passing
 filenames against the selection. Missing cases and duplicate choices
-stop before launch. Selection uses committed HEAD, so each shard in a
-series needs the same commit. A single guest has one hour for the
+stop before launch. Use the same `--sha` for every shard in a series. A single guest has one hour for the
 selection, including setup. Use smaller shards for long runs.
 
 To run a selection on a named worker, append `--runner NAME IP:PORT`.
 The worker needs a workspace proof and the usual worker connection.
 The [selection notes](docs/research/corpus-selection.md) describe
-the targeted coverage. Browser tests and changes outside HEAD are excluded.
+the targeted coverage. Browser tests and uncommitted edits are excluded.
 
 ## Inspect CI coverage
 

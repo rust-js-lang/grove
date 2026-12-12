@@ -96,29 +96,23 @@ fn weight(v: &Value) -> usize {
     }
 }
 
-fn raw(args: &[&str]) -> Result<Vec<u8>> {
-    let mut command = vec!["--no-lazy-fetch", "--no-replace-objects"];
-    command.extend_from_slice(args);
-    git(None, &command, &[])
-}
-
-fn read(args: &[&str]) -> Result<String> {
-    String::from_utf8(raw(args)?).context("expected UTF-8 workflow metadata")
-}
-
 const WORKFLOWS: &str = ".github/workflows/";
 const ACTIONS: &str = ".github/actions/";
 
 fn definitions(head: &str) -> Result<Files> {
-    let tree = raw(&[
-        "ls-tree",
-        "--full-tree",
-        "-rlz",
-        head,
-        "--",
-        ".github/workflows",
-        ".github/actions",
-    ])?;
+    let tree = git(
+        None,
+        &[
+            "ls-tree",
+            "--full-tree",
+            "-rlz",
+            head,
+            "--",
+            ".github/workflows",
+            ".github/actions",
+        ],
+        &[],
+    )?;
     let mut files = Files::new();
     let mut total = 0_u64;
     for record in tree.split(|&c| c == 0).filter(|r| !r.is_empty()) {
@@ -153,7 +147,8 @@ fn definitions(head: &str) -> Result<Files> {
             "inventory limit exceeded at {path}"
         );
         total += size;
-        let body = read(&["cat-file", "blob", oid])?;
+        let body = String::from_utf8(git(None, &["cat-file", "blob", oid], &[])?)
+            .context("expected UTF-8 workflow metadata")?;
         ensure!(body.len() as u64 == size, "invalid size for {path}");
         files.insert(path.to_owned(), body);
     }
@@ -388,15 +383,14 @@ fn inventory(head: &str, files: &Files) -> Result<Value> {
         }
     }
     Ok(json!({"revision":head, "schema":1,
-        "scope":"Committed HEAD only. Uncommitted edits excluded. Matrices unexpanded. No execution or parity verdict.",
+        "scope":"Selected commit only. Uncommitted edits excluded. Matrices unexpanded. No execution or parity verdict.",
         "policy":"Rust.js advisory mapping by filename and job ID",
         "workflows":workflows,"actions":actions,"jobs":jobs,"unresolved_local_uses":unresolved}))
 }
 
-pub fn run() -> Result<()> {
-    let head = read(&["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let head = head.trim();
-    let files = definitions(head)?;
+pub fn run(requested: Option<&str>) -> Result<()> {
+    let head = crate::source::revision(None, requested)?;
+    let files = definitions(&head)?;
     // All child processes have been reaped. Ordinary signal termination
     // now also interrupts parsing or a blocked stdout write.
     for sig in [libc::SIGINT, libc::SIGTERM] {
@@ -405,7 +399,7 @@ pub fn run() -> Result<()> {
         }
     }
     active()?;
-    let report = inventory(head, &files)?;
+    let report = inventory(&head, &files)?;
     let mut output = Output::default();
     serde_json::to_writer_pretty(&mut output, &report)?;
     output.write_all(b"\n")?;

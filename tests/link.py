@@ -162,10 +162,17 @@ def run(root, repo, inputs, workspace):
         local_digest = db.execute("select digest from runs").fetchone()[0]
         clean()
         probe()
-        with session("run", "pair") as pair:
+        previous = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root / "fixture", text=True).strip()
+        (root / "fixture/.grove/workflows/pair.yml").write_text("invalid successor")
+        subprocess.run(["git", "-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                        "commit", "-qam", "change pair"], cwd=root / "fixture", check=True)
+        with session("run", "pair", "--sha", previous) as pair:
             out, _ = finish(*pair)
+            assert f"revision={previous}" in out
             assert "created" in out and "isolated" in out and out.count("cleanup=verified") == 2
         clean()
+        print("Verified remote replay after HEAD changed", previous, flush=True)
         for name, expected in [("error", "failed"), ("timeout", "timeout")]:
             with session("run", name) as pair:
                 out, _ = finish(*pair, success=False)

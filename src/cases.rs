@@ -69,7 +69,7 @@ impl Selection {
             Ok(all.into_iter().skip(index - 1).step_by(count).collect())
         } else {
             if let Some(missing) = self.names.difference(&all).next() {
-                anyhow::bail!("unknown corpus case {missing} at HEAD");
+                anyhow::bail!("unknown corpus case {missing} at selected revision");
             }
             Ok(self.names.iter().cloned().collect())
         }
