@@ -105,10 +105,16 @@ fn cancelled(c: &Connection, id: i64) -> bool {
         .unwrap_or(true)
 }
 
-pub fn run(workers: &[&dyn Runner], c: &Connection, src: &Source, plan: &[Node]) -> Result<()> {
+pub fn run(
+    workers: &[&dyn Runner],
+    c: &Connection,
+    src: &Source,
+    plan: &[Node],
+    vendor: Option<&[u8]>,
+) -> Result<()> {
     for node in plan.iter().filter(|n| !n.barrier()) {
         ensure!(
-            workers.iter().any(|w| w.supports(node.bun)),
+            workers.iter().any(|w| w.supports(node.bun, node.rust)),
             "no eligible Linux ARM64 runner for {}, run grove dev",
             node.id
         );
@@ -117,6 +123,7 @@ pub fn run(workers: &[&dyn Runner], c: &Connection, src: &Source, plan: &[Node])
         plan,
         inputs::INPUTS,
         inputs::digest(&src.tar),
+        vendor.map(|bytes| (crate::compiler::GUEST, inputs::digest(bytes))),
         inputs::digest(include_bytes!("guest.sh")),
     ))?;
     let fingerprint = inputs::digest(&manifest);
@@ -129,7 +136,7 @@ pub fn run(workers: &[&dyn Runner], c: &Connection, src: &Source, plan: &[Node])
     tx.execute("INSERT INTO manifests VALUES(?,?)", params![run, manifest])?;
     tx.commit()?;
     println!("#{run} revision={} plan={fingerprint}", src.revision);
-    let outcome = schedule(workers, c, run, src, plan);
+    let outcome = schedule(workers, c, run, src, plan, vendor);
     let state = match &outcome {
         Ok(s) => *s,
         Err(_) => "quarantined",
@@ -151,6 +158,7 @@ fn schedule(
     run: i64,
     src: &Source,
     plan: &[Node],
+    vendor: Option<&[u8]>,
 ) -> Result<&'static str> {
     let mut outputs = script::Outputs::new();
     let mut failed = BTreeSet::new();
@@ -178,7 +186,7 @@ fn schedule(
         let script = script::render(node, &outputs)?;
         let selected = workers
             .iter()
-            .find(|w| w.supports(node.bun))
+            .find(|w| w.supports(node.bun, node.rust))
             .ok_or_else(|| anyhow::anyhow!("runner no longer available"))?;
         let worker = selected.id();
         let lease = c.query_row(
@@ -193,6 +201,7 @@ fn schedule(
                 source: &src.tar,
                 script: &script,
                 bun: node.bun,
+                vendor: vendor.filter(|_| node.rust),
                 timeout: Duration::from_secs(node.timeout),
             },
             &|| cancelled(c, run),
@@ -256,7 +265,7 @@ mod tests {
         fn id(&self) -> &str {
             self.0
         }
-        fn supports(&self, bun: bool) -> bool {
+        fn supports(&self, bun: bool, _rust: bool) -> bool {
             !bun || self.1
         }
         fn reconcile(&self, _: Option<&str>) -> Result<()> {
@@ -308,10 +317,10 @@ mod tests {
         let first = Peer("a", true, false);
         let second = Peer("b", true, false);
         let stale = Peer("c", true, true);
-        assert!(run(&[&shell], &db, &src, &plan).is_err());
-        run(&[&shell, &first], &db, &src, &plan).unwrap();
-        run(&[&second], &db, &src, &plan).unwrap();
-        assert!(run(&[&stale], &db, &src, &plan).is_err());
+        assert!(run(&[&shell], &db, &src, &plan, None).is_err());
+        run(&[&shell, &first], &db, &src, &plan, None).unwrap();
+        run(&[&second], &db, &src, &plan, None).unwrap();
+        assert!(run(&[&stale], &db, &src, &plan, None).is_err());
         reconcile(&second, &db).unwrap();
         let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(count("SELECT count(DISTINCT digest) FROM runs"), 1);

@@ -44,6 +44,30 @@ It uses an empty Bun configuration to omit the compiler-building preload.
 This covers four standalone test files. The compiler, corpus and full CI
 gate remain outside this profile.
 
+## Build and verify the Rust.js compiler
+
+From the trusted Rust.js checkout, after building Grove as above, run
+
+```sh
+grove stage rust-js-compiler
+grove plan rust-js-compiler
+grove run rust-js-compiler
+```
+
+Use `grove status ID` with the printed run number. This profile requires
+a Mac capable of assigning six CPUs and 14 GiB to a Linux VM. Allow several
+minutes and a few GiB of free disk. Staging downloads the pinned toolchain
+and resolves the committed Cargo.lock with a private, empty Cargo home.
+Repeat staging when that lockfile changes. Grove supports the reviewed
+Rust 1.100.0 manifest at Rust.js `a2ccd87`. A changed toolchain requires
+new pins. See [ADR 0012](adr/0012-offline-compiler.md).
+
+The job builds the workspace offline, runs `test/corpus/adapter_drops.rs`
+natively and runs freshly generated JavaScript with Bun. Both must exit
+successfully, print nonempty stdout and agree on stdout and stderr. The
+report includes compiler, JS and output hashes. This is one comparison
+from the corpus. It does not run the full Rust.js CI workflow.
+
 ## Inspect or stop work
 
 - `grove status` lists recent runs. `grove status ID` includes the revision,
@@ -88,9 +112,10 @@ cargo test --locked
 ./build.sh
 python3 -B tests/m1.py
 python3 -B tests/benchmark.py ../rust-js
+python3 -B tests/compiler.py ../rust-js
 ```
 
-The last two commands require Python 3.9+ for the test harness only.
+The last three commands require Python 3.9+ for the test harness only.
 They copy the binary into temporary installations. See the
 [Mac validation report](docs/m1.md) for offline commands and timings.
 Remote enrollment, Git hosting and publication are future milestones.

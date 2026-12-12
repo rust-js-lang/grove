@@ -25,7 +25,7 @@ not prove compiler or full CI parity. The original project stays untouched.
 
 Local jobs target [linux, arm64]. The planner accepts repository-local calls,
 composite steps, scalar inputs, named outputs, direct dependencies, shell
-steps and a pinned Bun recipe. Definitions run manually. Job timeout defaults
+steps and pinned Bun and Rust recipes. Definitions run manually. Job timeout defaults
 to 120 seconds. Each retry requires a new run. Results and teardown state
 are stored in SQLite with the [expanded plan and lease receipts](adr/0011-attempt-receipts.md).
 The coordinator selects a compatible runner through the in-process Runner
@@ -39,6 +39,20 @@ additional in-process implementations to check placement and stale receipts.
 requests cancellation. The sections below include future capabilities such
 as other toolchains, remote runners, scheduling, automatic triggers, GitHub
 translation and publication. The macOS/Rust examples describe those targets.
+
+### Compiler verification
+
+The [compiler profile](profiles/rust-js/.grove/workflows/compiler.yml)
+uses [offline tool and source provisioning](adr/0012-offline-compiler.md).
+Run `grove stage rust-js-compiler` at a trusted revision before
+`grove run rust-js-compiler`. A Rust tools step requires the pinned
+rust-toolchain.toml and a staged Cargo.lock. Setup installs the selected
+components into guest RAM. Cargo builds the workspace with the repository
+configuration. Run adapter_drops.rs natively and compile it to JavaScript
+using the newly built binary. Resolve @rust-js/std from the same snapshot.
+Require successful exits, nonempty stdout and byte-matching output streams.
+The proof covers Bun and this Linux target. Node, bundled production JS and
+the complete project corpus remain additional gates.
 
 ## Contents
 

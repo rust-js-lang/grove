@@ -41,7 +41,7 @@ class Mac:
     def cli(self, *args, ok=True):
         p = subprocess.run([self.binary, *args], env=self.env, cwd=self.repo,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           timeout=700, text=True)
+                           timeout=1500, text=True)
         assert (p.returncode == 0) == ok, (args, p.stdout)
         return p.stdout
 

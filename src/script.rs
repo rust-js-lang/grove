@@ -33,6 +33,12 @@ validate() {
             "echo {} \n(\nexport GROVE_OUTPUT=/grove/{i}\n: > \"$GROVE_OUTPUT\"",
             literal(&cmd.location)?
         )?;
+        if node.rust {
+            writeln!(
+                script,
+                "if test -f /grove/rust-env; then . /grove/rust-env; fi"
+            )?;
+        }
         for (k, v) in &cmd.env {
             let arg = match v {
                 Arg::Literal(s) => literal(s)?,

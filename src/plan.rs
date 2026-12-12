@@ -97,6 +97,7 @@ pub struct Node {
     pub needs: Vec<String>,
     pub commands: Vec<Command>,
     pub bun: bool,
+    pub rust: bool,
     pub outputs: Map<String, Ref>,
     pub timeout: u64,
 }
@@ -379,6 +380,35 @@ impl Planner<'_> {
                         .required
                         .extend(exports.values().cloned());
                     Slot::Action(exports)
+                }
+                (None, Some(t), None)
+                    if step.env.is_empty()
+                        && step.with.is_empty()
+                        && t.len() == 1
+                        && t.get("rust")
+                            .is_some_and(|r| r.from == "rust-toolchain.toml") =>
+                {
+                    let manifest = self
+                        .files
+                        .get("rust-toolchain.toml")
+                        .context("missing rust-toolchain.toml")?;
+                    ensure!(
+                        inputs::digest(manifest.as_bytes())
+                            == "a95a587e60575fd75570f3481b08b6cf34a9aede26b7bd2e80885b7a17768a89",
+                        "unsupported Rust toolchain manifest"
+                    );
+                    ensure!(
+                        !node.rust && self.files.contains_key("Cargo.lock"),
+                        "Rust setup requires Cargo.lock and one tools step"
+                    );
+                    node.rust = true;
+                    node.commands.push(Command {
+                        location: loc,
+                        run: include_str!("rust-setup.sh").into(),
+                        required: vec![],
+                        env: Map::new(),
+                    });
+                    Slot::Direct(node.commands.len() - 1)
                 }
                 (None, Some(t), None) if step.env.is_empty() && step.with.is_empty() => {
                     ensure!(

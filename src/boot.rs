@@ -48,6 +48,7 @@ pub fn prepare(
     source: &[u8],
     script: &str,
     bun: bool,
+    vendor: Option<&[u8]>,
     nonce: &str,
 ) -> Result<()> {
     let image = inputs::read(inputs, "kernel")?;
@@ -64,7 +65,18 @@ pub fn prepare(
     let base = inputs::read(inputs, "base")?;
     init.0.write_all(&base)?;
     init.pad(base.len())?;
-    if bun {
+    if let Some(data) = vendor {
+        init.file("vendor.tar", data, 0o100400)?;
+        for (name, hash, _) in crate::compiler::pins(crate::compiler::GUEST) {
+            let bytes = fs::read(inputs.join("rust").join(name))?;
+            ensure!(
+                inputs::digest(&bytes) == hash,
+                "corrupt compiler input {name}"
+            );
+            init.file(name, &bytes, 0o100400)?;
+        }
+    }
+    if bun || vendor.is_some() {
         for (package, path, dest) in [
             ("bun", "package/bin/bun", "grove-bun"),
             (
@@ -74,6 +86,9 @@ pub fn prepare(
             ),
             ("gcc", "usr/lib/libgcc_s.so.1", "usr/lib/libgcc_s.so.1"),
         ] {
+            if package == "bun" && !bun {
+                continue;
+            }
             init.file(dest, &inputs::member(inputs, package, path)?, 0o100755)?;
         }
     }

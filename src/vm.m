@@ -13,7 +13,7 @@
 }
 @end
 
-int grove_boot(int parent) {
+int grove_boot(int parent, int large) {
     @autoreleasepool {
         if (![VZVirtualMachine isSupported]) {
             fprintf(stderr,"Virtualization unavailable. Check Apple Silicon and the virtualization entitlement.\n");
@@ -24,8 +24,8 @@ int grove_boot(int parent) {
         linux.initialRamdiskURL = [NSURL fileURLWithPath:@"ramdisk"];
         linux.commandLine = @"console=hvc0 rdinit=/grove-init panic=-1 quiet";
         c.bootLoader = linux;
-        c.CPUCount = 2;
-        c.memorySize = 2048ULL << 20;
+        c.CPUCount = large ? 6 : 2;
+        c.memorySize = (large ? 14336ULL : 2048ULL) << 20;
         c.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
         VZVirtioConsoleDeviceSerialPortConfiguration *port = [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
         port.attachment = [[VZFileHandleSerialPortAttachment alloc] initWithFileHandleForReading:nil

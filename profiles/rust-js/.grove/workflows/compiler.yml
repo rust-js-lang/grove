@@ -1,0 +1,23 @@
+version: 1
+jobs:
+  compiler:
+    runs-on: [linux, arm64]
+    timeout-seconds: 1200
+    steps:
+      - uses: ./.grove/actions/prepare
+      - tools:
+          rust: {from: rust-toolchain.toml}
+      - run: cargo build --frozen -j6
+      - run: |
+          file=test/corpus/adapter_drops.rs
+          echo "Comparing $file"
+          mkdir -p node_modules/@rust-js
+          ln -s /work/std node_modules/@rust-js/std
+          rustc --edition=2024 -Coverflow-checks=off -Cstrip=debuginfo "$file" -o /tmp/native
+          target/debug/rust-js "$file" -o actual.js -- --crate-type bin --edition=2024
+          /tmp/native >/tmp/native.log 2>/tmp/native.err
+          bun actual.js >/tmp/js.log 2>/tmp/js.err
+          test -s /tmp/native.log
+          diff -u /tmp/native.log /tmp/js.log
+          diff -u /tmp/native.err /tmp/js.err
+          sha256sum target/debug/rust-js actual.js /tmp/native.log /tmp/js.log

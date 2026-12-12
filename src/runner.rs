@@ -24,7 +24,7 @@ pub fn signals() {
 }
 
 unsafe extern "C" {
-    fn grove_boot(parent: i32) -> i32;
+    fn grove_boot(parent: i32, large: i32) -> i32;
 }
 
 pub fn lock(path: &Path) -> Result<File> {
@@ -41,14 +41,14 @@ pub fn lock(path: &Path) -> Result<File> {
 
 // Executed on the main thread of the single-purpose VM owner. Acquire
 // the lifetime lock before touching any attempt files, then check parentage.
-pub fn helper(parent: i32) -> Result<()> {
+pub fn helper(parent: i32, large: bool) -> Result<()> {
     let _owner = lock(Path::new("../guest.lock"))?;
     ensure!(
         parent > 1 && unsafe { libc::getppid() } == parent,
         "supervisor gone"
     );
     // The framework dispatches until VM shutdown or the parent disappears.
-    let code = unsafe { grove_boot(parent) };
+    let code = unsafe { grove_boot(parent, large.into()) };
     bail!("guest startup failed ({code})")
 }
 
@@ -122,6 +122,7 @@ pub struct Attempt<'a> {
     pub source: &'a [u8],
     pub script: &'a str,
     pub bun: bool,
+    pub vendor: Option<&'a [u8]>,
     pub timeout: Duration,
 }
 
@@ -144,7 +145,7 @@ pub struct Receipt {
 // inputs. Coordinator paths and database handles never enter an assignment.
 pub trait Runner {
     fn id(&self) -> &str;
-    fn supports(&self, bun: bool) -> bool;
+    fn supports(&self, bun: bool, rust: bool) -> bool;
     fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt;
     fn reconcile(&self, pending: Option<&str>) -> Result<()>;
 }
@@ -158,9 +159,15 @@ impl Runner for Local<'_> {
     fn id(&self) -> &str {
         &self.id
     }
-    fn supports(&self, bun: bool) -> bool {
+    fn supports(&self, bun: bool, rust: bool) -> bool {
+        if rust
+            && !crate::compiler::pins(crate::compiler::GUEST)
+                .all(|(name, _, _)| self.root.join("inputs/rust").join(name).is_file())
+        {
+            return false;
+        }
         inputs::INPUTS.iter().all(|(name, _, _)| {
-            (!bun && !matches!(*name, "kernel" | "base"))
+            (!bun && (!rust || *name == "bun") && !matches!(*name, "kernel" | "base"))
                 || self.root.join("inputs").join(name).is_file()
         })
     }
@@ -200,6 +207,7 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
         job.source,
         job.script,
         job.bun,
+        job.vendor,
         &nonce,
     )?;
     let prepare_ms = start.elapsed().as_millis();
@@ -208,6 +216,11 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
         .current_dir(&dir)
         .arg("__vm")
         .arg(std::process::id().to_string())
+        .arg(if job.vendor.is_some() {
+            "large"
+        } else {
+            "small"
+        })
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

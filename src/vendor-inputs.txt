@@ -1,0 +1,2 @@
+3fcd7f1709f62dda58bf4db2dcfd630a451e750aadaaa551a21cc4a627a37b4c https://static.rust-lang.org/dist/2026-11-12/rustc-1.100.0-aarch64-apple-darwin.tar.xz
+7e18265d2d2cda8dec6cac4d0faa3bbafe927b401e5185350abc7d669f9adafb https://static.rust-lang.org/dist/2026-11-12/cargo-1.100.0-aarch64-apple-darwin.tar.xz

@@ -39,34 +39,38 @@ pub fn digest(data: &[u8]) -> String {
 pub fn install(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     for &(name, hash, url) in INPUTS {
-        let path = dir.join(name);
-        if !path.exists() {
-            eprintln!("Staging {name}");
-            let tmp = dir.join("download.part");
-            let status = Command::new("/usr/bin/curl")
-                .args([
-                    "-q",
-                    "-fsSL",
-                    "--proto",
-                    "=https",
-                    "--max-time",
-                    "180",
-                    "--retry",
-                    "2",
-                    "-o",
-                ])
-                .arg(&tmp)
-                .arg(url)
-                .status()?;
-            ensure!(status.success(), "download failed for {name}");
-            ensure!(
-                digest(&fs::read(&tmp)?) == hash,
-                "digest mismatch for {name}, refusing changed upstream"
-            );
-            fs::rename(tmp, path)?;
-        }
-        read(dir, name)?;
+        stage(dir, name, hash, url)?;
     }
+    Ok(())
+}
+pub fn stage(dir: &Path, name: &str, hash: &str, url: &str) -> Result<()> {
+    let path = dir.join(name);
+    if !path.exists() {
+        eprintln!("Staging {name}");
+        let tmp = dir.join("download.part");
+        let status = Command::new("/usr/bin/curl")
+            .args([
+                "-q",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--max-time",
+                "180",
+                "--retry",
+                "2",
+                "-o",
+            ])
+            .arg(&tmp)
+            .arg(url)
+            .status()?;
+        ensure!(status.success(), "download failed for {name}");
+        ensure!(
+            digest(&fs::read(&tmp)?) == hash,
+            "digest mismatch for {name}, refusing changed upstream"
+        );
+        fs::rename(tmp, &path)?;
+    }
+    ensure!(digest(&fs::read(path)?) == hash, "bad checksum for {name}");
     Ok(())
 }
 pub fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {

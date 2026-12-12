@@ -17,6 +17,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0009](0009-linux-guest.md) | Dispose of Linux ARM64 guests per attempt | Accepted |
 | [0010](0010-local-coordination.md) | Local durable coordination and reusable plans | Accepted |
 | [0011](0011-attempt-receipts.md) | Fence cleanup and results by delivery | Accepted |
+| [0012](0012-offline-compiler.md) | Provision frozen Rust compiler builds | Accepted |
 
 ## Recording a decision
 
