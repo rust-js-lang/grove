@@ -17,7 +17,7 @@ and complicate subsequent fast-forwards.
 1. While GitHub is primary, seed a separate bare Rust.js repository from
    public main and use read-only shadow runs. Do not move existing clones.
 2. Test the local check pipeline, map generation, dependency availability,
-   Forge's private fetch path, status lookup and backup recovery. Inventory
+   Grove's read-only runner fetch path, status lookup and backup recovery. Inventory
    Git LFS, submodules, branch rules, automation identities, release scripts
    and external consumers. Block unsupported object dependencies.
 3. Arrange a brief write freeze, finish outstanding pushes, fetch the final
