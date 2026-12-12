@@ -3,7 +3,7 @@
 This is the current design for Grove. [Architecture decision records](adr/README.md)
 explain how it evolved. Update this file when the design changes.
 
-**Status** — M1 in development. The local VM backend runs on Apple Silicon.
+**Status** — [M1 validated on one Apple Silicon Mac](docs/m1.md).
 Cluster features, Git hosting and production publishing remain design targets.
 
 Grove should shorten the time from editing Rust.js to finding a wrong answer.

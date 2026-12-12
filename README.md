@@ -1,16 +1,99 @@
 # Grove
 
-Grove aims to make Rust.js development fast and reliable on a single Mac.
-One binary runs the coordinator and a local runner. The first milestone is
-a real Rust.js check in a disposable environment with verified cleanup and
-all caches disabled.
+Grove runs trusted Git revisions in disposable Linux ARM64 VMs on an
+Apple Silicon Mac. One signed Rust executable contains the CLI, coordinator,
+runner and VM helper. The coordinator activates on demand and keeps history
+in SQLite. The Mac runs one job at a time.
 
-[Add another Mac](DESIGN.md#one-mac-first) to run more jobs in parallel
-without changing workflows or Git remotes. For checks that continue when
-your laptop sleeps, run the coordinator on an always-on mini.
+## Try Rust.js
 
-**Status** — architecture proposal and an offline Git experiment. No cluster
-services are installed and the current Rust.js workflow is unchanged.
+Use an Apple Silicon Mac with Virtualization.framework, Xcode Command
+Line Tools and current stable Rust. From a clone of Grove, build and
+ad-hoc sign the executable with the virtualization entitlement. A plain
+`cargo build` leaves out the signing step.
+
+```sh
+./build.sh
+export PATH="$PWD/target/release:$PATH"
+cd /Users/tunguyen/workspace/rust-js
+grove dev
+grove plan rust-js
+grove run rust-js
+grove status 1
+grove recover
+grove dev
+grove run rust-js
+grove status 2
+```
+
+Use the IDs printed by `run` if history already exists. To install elsewhere,
+copy just `target/release/grove` to a directory on PATH. Set `GROVE_HOME`
+to an absolute private directory to keep a separate installation. The
+default is `~/.grove-local`.
+
+The first `dev` downloads pinned Alpine boot files, libraries and Bun over
+HTTPS. It verifies SHA-256 and boots a qualification guest. Subsequent
+runs work offline with those immutable inputs. A checksum mismatch stops
+execution. Review the pins in [inputs.rs](src/inputs.rs) if upstream files
+change. Jobs have no NIC, shared directories, reusable disk or build cache.
+
+The bundled [workflow](profiles/rust-js/.grove/workflows/verify.yml)
+checks runtime Option identities and architecture rules at committed HEAD.
+It ignores uncommitted edits and leaves Rust.js workflows and remotes alone.
+It uses an empty Bun configuration to omit the compiler-building preload.
+This covers four standalone test files. The compiler, corpus and full CI
+gate remain outside this profile.
+
+## Inspect or stop work
+
+- `grove status` lists recent runs. `grove status ID` includes the revision,
+  plan digest, job verdicts, runner, lease, logs and teardown evidence.
+  A successful attempt must say `cleanup=verified`.
+- Use Ctrl-C or `grove cancel ID` from another terminal in the same Grove
+  home. A second simultaneous run reports a busy slot.
+- After a crash, `grove recover` checks the VM owner lock and removes only
+  journaled resources. The next `dev` or `run` also does this. Interrupted work
+  needs a new run. Unexpected files or ownership block admission. Inspect
+  the reported resources before retrying recovery.
+- Keep secrets out of jobs. Trusted scripts run as guest root. Plans and
+  bounded console output persist in the private history database.
+
+## Define a check
+
+In a trusted project, commit `.grove/workflows/check.yml` and run
+`grove plan check` then `grove run check`. For a shell-only smoke test use
+
+```yaml
+version: 1
+jobs:
+  smoke:
+    runs-on: [linux, arm64]
+    steps:
+      - run: uname -sm
+```
+
+The [Rust.js profile](profiles/rust-js/.grove) shows a local reusable
+workflow and composite action. The supported tool recipe resolves
+`package.json#packageManager` to `bun@1.4.5`. Each concrete job starts
+fresh. Steps share files and use separate shells. Pass named strings through
+`GROVE_OUTPUT` and direct dependencies. See [the integration fixture](tests/m1.py)
+for an end-to-end example. The name `rust-js` selects the built-in profile.
+
+## Verify this build
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+./build.sh
+python3 -B tests/m1.py
+python3 -B tests/benchmark.py ../rust-js
+```
+
+The last two commands require Python 3.9+ for the test harness only.
+They copy the binary into temporary installations. See the
+[Mac validation report](docs/m1.md) for offline commands and timings.
+Remote enrollment, Git hosting and publication are future milestones.
 
 ## Project guide
 
