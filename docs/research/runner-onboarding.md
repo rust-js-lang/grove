@@ -62,15 +62,20 @@ separately from onboarding each additional mini.
 Run two scenarios. A fresh Mac has local Terminal access only. A managed
 Mac already trusts the MacBook over SSH. Include SSH bootstrap time whenever
 a path requires setting it up. Include the operator's time at both machines.
-For each scenario repeat at least five cold and five warm runs per system,
-report medians and ranges, and retain failures. Warm means artifacts are
-available in cache but the runner is unregistered.
+Run each scenario at least five times per system with caches disabled.
+Report medians, ranges and failures. Count image preparation and transfer
+explicitly. Once optional cache integrations exist, measure five additional
+runs with warm external caches and an unregistered runner. Report separately.
 
 | Stopwatch from starting Add runner | Proof |
 | --- | --- |
 | Connected | The controller sees this unique runner online. |
 | Persistent | Its service survives closing Terminal and reconnects. Test a reboot separately and record any required login. |
 | Useful | This exact runner builds the same compiler and passes the native-vs-JS adapter_drops.rs case. Route only to that machine and verify its identity in the receipt. |
+
+Measure [verified cleanup](../execution.md) separately from time to first
+test result. Record residual files, processes, global tool changes and time
+until the runner can accept a fresh job. Mark unavailable guarantees explicitly.
 
 Record active operator seconds, elapsed time at each milestone, copy/paste
 actions, prompts, machine switches, bytes transferred and manual fixes.

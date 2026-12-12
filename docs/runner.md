@@ -13,7 +13,8 @@ Support two entry points for the first milestone.
 Show **connected** as soon as registration succeeds. Show preparation
 progress and eligible checks separately.
 Success means the named mini returned a verified Rust.js result through
-Grove's normal job path. Another idle Mac cannot satisfy this check.
+Grove's normal job path and proved [cleanup](execution.md). Another idle
+Mac cannot satisfy this check.
 
 ## Starting conditions
 
@@ -45,7 +46,8 @@ independently.
    and proves possession of its key. Issue a revocable machine credential
    with access to assigned inputs and results only. No GitHub token, AI
    account, publisher key or permanent controller SSH session is required.
-4. **Prepare.** Resolve Rust components and targets from the pinned
+4. **Prepare.** Start a disposable qualification guest with caches off.
+   Resolve Rust components and targets from the pinned
    rust-toolchain.toml and dependencies from lockfiles. Use Grove's verified
    artifacts. Report missing prerequisites explicitly. Capture the environment
    digest. Browser capability can become ready later.
@@ -53,7 +55,10 @@ independently.
    the trusted revision, build Rust.js, run test/corpus/adapter_drops.rs
    through native Rust and generated JavaScript, compare observable behavior
    and return the exact case, revision, environment and result. A mismatch
-   leaves the runner ineligible. A pass grants only the tested capability.
+   leaves the runner ineligible. Destroy the guest on every exit. Grant
+   the tested capability only after verified cleanup. Record the proven
+   environment digest on the coordinator. Each future job prepares its
+   declared tools afresh.
 6. **Report.** Print the machine name, eligible work, proof ID, timing and
    any remaining action. The coordinator owns progress if the MacBook
    disconnects after enrollment. Repeating join resumes the same identity.
@@ -84,4 +89,5 @@ independently.
   wait. Restore the bundle and qualify browser work separately.
 - Disconnect the MacBook after enrollment. Verify completion on 04.
 - Record time to first verified case, manual interventions, transferred bytes
-  and disk consumed for both cold and warm joins.
+  and disk consumed for fresh and repeat joins. Check that no project
+  toolchain, checkout or mutable job state survived qualification.

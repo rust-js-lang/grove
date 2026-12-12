@@ -8,7 +8,8 @@ only.
 
 Grove is a standalone Rust project. One binary provides the CLI, coordinator
 and runner. The first milestone is adding a mini locally or over SSH
-and seeing that specific mini pass a real Rust.js case.
+and seeing that specific mini pass a real Rust.js case, destroy its job
+environment and prove cleanup with all caches disabled.
 
 **Status** — architecture proposal and an offline Git experiment. No cluster
 services are installed and the current Rust.js workflow is unchanged.
@@ -19,7 +20,7 @@ flowchart TB
     A["Trusted agents on minis"]
     G["worker-04 · Grove<br/>Git over SSH · run tracking · local CLI/API"]
     Q["Grove scheduler on 04<br/>typed Rust.js jobs"]
-    W["Nine minis · 01–04 and 06–10<br/>warm clones · Grove runners"]
+    W["Nine minis · 01–04 and 06–10<br/>disposable job environments"]
     B["worker-10 · recovery copy"]
     P["04 · separate publisher<br/>weekly review and approval"]
     H["GitHub · public rust-js/main"]
@@ -33,6 +34,7 @@ flowchart TB
     P -->|fast forward| H
 ```
 
+- [Disposable execution](docs/execution.md) defines cleanup, recovery and optional persistence layers.
 - [Runner setup comparison](docs/research/runner-onboarding.md) defines how to benchmark the proposed flow against GitHub Actions, Takt, GitLab and our cluster.
 - [Joining a runner](docs/runner.md) defines the first milestone and its acceptance tests.
 - [Cluster architecture and rollout](docs/architecture.md) covers placement, development, verification and recovery.

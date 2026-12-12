@@ -42,15 +42,15 @@ project command before adopting it. Keep one source of truth for each test.
 | Host | Responsibility | If unavailable |
 | --- | --- | --- |
 | MacBook 05 | Daily workspace, CLI, approval, opt-in spare compute on AC | The minis keep checking and recording results. No automatic approval. |
-| Mini 04 | Bare Git, Grove coordinator, scheduler, metadata, artifact store and isolated publisher. Advertise spare runner capacity only when healthy. | Local commits continue. Pause writes and publication until recovery. |
+| Mini 04 | Bare Git, Grove coordinator, scheduler, metadata, input bundles and isolated publisher. Advertise spare runner capacity only when healthy. | Local commits continue. Pause writes and publication until recovery. |
 | Minis 01–03, 06–09 | Seven general runners for compiler checks, browsers, corpus and mutations | Reassign expired work to a compatible host. |
 | Mini 10 | General runner plus a separately stored recovery copy | Alert on backup lag and pause publication if recovery is unverified. |
 
 Use [Grove enrollment](runner.md) to populate the machine registry.
 Host labels above describe placement only. Use runner identities and measured
 capabilities for dispatch. Reserve capacity on 04 and drain 10 during backup
-if needed. Keep pinned dependencies on the minis. Test cold starts with 05
-asleep and no access to the laptop's package proxy.
+if needed. Keep pinned input bundles on 04 with a recovery copy on 10.
+Test cold starts with 05 asleep and no access to the laptop's package proxy.
 
 ## Minimal implementation
 
@@ -69,7 +69,7 @@ scheduling decisions. Runners never open the database remotely.
 | Runner | Key ID, display name, capabilities, last heartbeat, admission state |
 | Task | Run, job kind, shard, exact case membership, resource requirements |
 | Lease | Task, runner key ID, generation, expiry, latest heartbeat |
-| Attempt | Task, lease generation, worker, timings, exit state, report digest |
+| Attempt | Task, lease generation, worker, timings, exit state, report digest, cleanup state and receipt |
 | Publication | Destination, previous public ID, candidate, evidence digest, approver, timestamps, observed remote ID |
 
 ## From queued work to a verified result
@@ -80,14 +80,15 @@ scheduling decisions. Runners never open the database remotely.
 2. An idle runner requests work over its authenticated connection. Filter
    by readiness, toolchain, platform, free disk and memory pressure. Begin
    with one heavy job per Mac. Prioritize interactive checks, age background
-   tasks and prefer a warm clone among otherwise equal choices.
+   tasks. Require a clean slot before assigning any work.
 3. In a single SQLite transaction, assign a pending task to one runner and
    advance its lease generation. Renew on heartbeats. Reconcile durable
    leases on restart. Requeue expired work and reject stale results.
-4. The runner fetches the exact revision from Grove with read-only access,
-   executes the assigned check in an isolated workspace and streams logs.
+4. Supply the pinned revision to a fresh execution environment. Run the
+   assigned check and stream logs. Destroy the environment on every exit.
    Record runner, revision, toolchain, compiler digest, case IDs, outcomes
-   and elapsed time. Accept a receipt once for the active lease only.
+   and elapsed time. Accept a pass only after matching the result and
+   cleanup receipts to the current lease. Quarantine on uncertain cleanup.
 5. Compare the union of completed cases to the plan, accounting for repeated
    controls separately. Reject missing, duplicate or unexpected cases.
    Retry infrastructure failures twice with backoff. Preserve failing tests
@@ -113,20 +114,14 @@ scheduling decisions. Runners never open the database remotely.
   mini or remain explicitly blocked. Verify architecture-sensitive behavior
   before claiming parity. Never equate a macOS pass with Linux coverage.
 
-### Execution and caching
+### Disposable execution
 
-Maintain a warm read-only Git mirror per runner and a disposable worktree per
-attempt. Pin the revision before execution. Keep source, generated outputs
-and mutable Cargo targets isolated. Use local incremental targets only under
-exclusive ownership with matching inputs. Start with Grove-managed local dependency caches. Build once per compatible host for a batch and
-reuse only when the compiler digest and dynamic library paths are verified.
-Do not copy a raw target directory between machines.
-
-Use measured case times to balance independent shards. Avoid distributing a
-small test when setup costs more than the check. Cache keys include repository,
-source inputs, lockfiles, compiler and runtime versions, OS/architecture,
-flags, relevant environment, runner image and check definition. Never accept
-a cache hit as a test receipt. Permit a clean rerun with caches disabled.
+Follow the [execution contract](execution.md). The first executor runs a
+complete job from declared inputs with no persistence integrations. The
+workflow prepares the selected toolchain inside each fresh guest. A runner
+retains no checkout, mutable build target or installed project dependencies.
+Keep caches, artifact stores and remote build integrations optional and
+outside the executor. Measure the clean baseline before optimizing it.
 
 ### Trust and recovery
 
@@ -151,10 +146,11 @@ A cluster-wide loss remains a risk with exclusively on-site backups.
 ## Delivery order
 
 1. **Join one clean mini.** Pass the [runner acceptance tests](runner.md)
-   using a trusted Rust.js snapshot before building fleet-wide scheduling.
+   and [cleanup tests](execution.md#acceptance-tests-before-adding-cache-support)
+   with no cache providers before building fleet-wide scheduling.
 2. **Measure and shadow.** Replay the same Rust.js revisions from a read-only
-   clone on one, three and nine minis. Compare warm and cold p50/p95 time to
-   first failure and full verdict, queue delay, cache reuse and missing cases.
+   clone on one, three and nine minis. Measure uncached p50/p95 time to
+   first failure and full verdict, queue delay, teardown and missing cases.
    Include a known failing revision, a compiler edit and a small test edit.
 3. **Prove independence.** Run with the laptop asleep and GitHub disconnected,
    kill a worker mid-shard, restart the coordinator, restore a backup and
