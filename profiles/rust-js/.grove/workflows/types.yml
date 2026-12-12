@@ -7,4 +7,5 @@ jobs:
       - uses: ./.grove/actions/prepare
       - tools:
           javascript: {from: bun.lock}
+      - uses: ./.grove/actions/verify-node
       - run: bun run typecheck

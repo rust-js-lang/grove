@@ -109,7 +109,7 @@ class Mac:
                               env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as proc:
             try:
-                until = time.monotonic() + (60 if size == "large" else 10)
+                until = time.monotonic() + (180 if size == "large" else 10)
                 with (self.home / "guest.lock").open() as lock:
                     while True:
                         assert proc.poll() is None and time.monotonic() < until

@@ -20,6 +20,7 @@ jobs:
           echo "Verified guest revision $revision"
       - tools:
           javascript: {from: bun.lock}
+      - uses: ./.grove/actions/verify-node
       - run: cargo build --frozen -j6
       - run: |
           export RUST_JS_COMPILER="$PWD/target/debug/rust-js"

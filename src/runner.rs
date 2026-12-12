@@ -216,16 +216,28 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
     let mut token = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut token)?;
     let nonce = format!("grove-{}", inputs::digest(&token));
-    boot::prepare(
-        &root.join("inputs"),
-        &dir,
-        job.source,
-        job.script,
-        job.bun,
-        job.bundles,
-        &nonce,
-    )?;
+    let stop_reason = || {
+        if STOP.load(Ordering::Relaxed) || cancel() {
+            Some("cancelled")
+        } else if start.elapsed() >= job.timeout {
+            Some("timeout")
+        } else {
+            None
+        }
+    };
+    let prepared = boot::prepare(&root.join("inputs"), &dir, &job, &nonce, &|| {
+        stop_reason().is_some()
+    });
     let prepare_ms = start.elapsed().as_millis();
+    if let Some(status) = stop_reason() {
+        return Ok(Outcome {
+            status,
+            log: "Stopped before VM launch".into(),
+            prepare_ms,
+            execute_ms: 0,
+        });
+    }
+    prepared?;
     let boot = Instant::now();
     let mut child = Command::new(std::env::current_exe()?)
         .current_dir(&dir)
@@ -282,13 +294,7 @@ fn execute(root: &Path, job: Attempt, cancel: impl Fn() -> bool) -> Result<Outco
             published = data.len();
             update = Instant::now();
         }
-        let cause = if STOP.load(Ordering::Relaxed) || cancel() {
-            Some("cancelled")
-        } else if start.elapsed() >= job.timeout {
-            Some("timeout")
-        } else {
-            None
-        };
+        let cause = stop_reason();
         if cause.is_some() {
             let _ = child.kill();
             break (child.wait()?, cause);

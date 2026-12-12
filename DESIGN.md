@@ -32,7 +32,11 @@ The coordinator selects a compatible runner through the in-process Runner
 interface. Only the local implementation knows the VM staging path. Each
 assignment carries its lease ID, source bytes, guest script, tool selection
 and timeout. Reconciliation clears attempts only for the reporting runner.
-The CLI supplies one local runner and holds one exclusive slot. Tests use
+The CLI supplies one local runner and holds one exclusive slot. Git
+snapshot commands in run and stage inherit the lock, so a surviving Git
+child delays admission after supervisor loss. The timeout includes image
+preparation. The runner checks for cancellation and timeout between inputs
+and again before launching a VM. Tests use
 additional in-process implementations to check placement and stale receipts.
 
 `grove status ID` inspects a run and `grove cancel ID`

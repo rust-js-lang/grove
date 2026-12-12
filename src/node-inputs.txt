@@ -19,3 +19,4 @@ eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9 https://dl-cdn.
 48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libssl3-3.5.10-r0.apk
 64e29a6c58f8375bc9cf83d57e0913e6743746cfc60851b1cb12cd572f5924f3 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libuv-1.52.1-r0.apk
 923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/zstd-libs-1.6.0-r1.apk
+788d8b8d892f7545527542eeb4c3d302de61630f9bb90d24ab2ada5bccca1f8c https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/patchelf-0.18.0-r3.apk

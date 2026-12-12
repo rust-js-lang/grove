@@ -14,10 +14,15 @@ for f in /node-*.apk; do
     rm "$f"
 done
 rm /tmp/node.tar
+# Execute the guest copy of Node directly so process.execPath works for
+# fork and child processes without overriding their loader environment.
+/opt/node/lib/ld-musl-aarch64.so.1 --library-path /opt/node/lib:/opt/node/usr/lib /opt/node/usr/bin/patchelf \
+    --set-interpreter /opt/node/lib/ld-musl-aarch64.so.1 \
+    --set-rpath /opt/node/lib:/opt/node/usr/lib /opt/node/usr/bin/node
 cat >/bin/node <<'NODE'
 #!/bin/sh
 export NODE_ICU_DATA=/opt/node/usr/share/icu/78.1
-exec /opt/node/lib/ld-musl-aarch64.so.1 --library-path /opt/node/lib:/opt/node/usr/lib /opt/node/usr/bin/node "$@"
+exec /opt/node/usr/bin/node "$@"
 NODE
 chmod +x /bin/node
 node --version

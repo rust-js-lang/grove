@@ -12,12 +12,13 @@ from benchmark import snapshot
 from m1 import Mac
 
 
-def interrupt_pack(mac):
+def interrupt_pack(mac, hard=False):
     count = mac.row("select count(*) from runs")[0]
+    stopped = None
     with subprocess.Popen([mac.binary, "run", "rust-js-check"], env=mac.env,
                           cwd=mac.repo, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True) as proc:
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + 60
         try:
             while True:
                 assert proc.poll() is None and time.monotonic() < deadline
@@ -27,26 +28,86 @@ def interrupt_pack(mac):
                          if len(parts := line.split(None, 2)) == 3
                          and parts[1] == str(proc.pid) and "pack-objects" in parts[2]]
                 if packs:
-                    proc.send_signal(signal.SIGTERM)
+                    child, = packs
                     break
                 time.sleep(.025)
-            log = proc.communicate(timeout=10)[0]
-            assert proc.returncode and "packing interrupted" in log, log
+            if hard:
+                # Give Git time to consume the ids. Stop only our confirmed child.
+                time.sleep(.3)
+                assert proc.poll() is None
+                parent = subprocess.check_output(["ps", "-p", str(child), "-o", "ppid="])
+                assert int(parent) == proc.pid
+                os.kill(child, signal.SIGSTOP)
+                stopped = child
+                proc.kill()
+                proc.wait(timeout=5)
+                assert "owns the local slot" in mac.cli("recover", ok=False)
+                assert "owns the local slot" in mac.cli("run", "rust-js", ok=False)
+            else:
+                proc.terminate()
+                log = proc.communicate(timeout=10)[0]
+                assert proc.returncode and "snapshot interrupted" in log, log
         finally:
+            if stopped:
+                os.kill(stopped, signal.SIGCONT)
             if proc.poll() is None:
                 proc.terminate()
-    for pid in packs:
+    deadline = time.monotonic() + 15
+    while True:
         try:
-            os.kill(pid, 0)
+            os.kill(child, 0)
         except ProcessLookupError:
-            continue
-        raise AssertionError("surviving Git pack process")
+            break
+        assert time.monotonic() < deadline, "surviving Git pack process"
+        time.sleep(.05)
     assert mac.row("select count(*) from runs")[0] == count
+    if hard:
+        assert "cleanup=verified" in mac.cli("recover")
     mac.clean()
-    print("Verified packing interruption before lease creation", flush=True)
+    print("Verified packing interruption before lease creation, hard kill", hard, flush=True)
+    mac.cli("run", "rust-js")
+    mac.verify("passed")
+
+
+def before_launch(mac, timeout=False):
+    name = "limit" if timeout else "rust-js-check"
+    image = mac.home / "attempt/ramdisk"
+    with subprocess.Popen([mac.binary, "run", name], env=mac.env, cwd=mac.repo,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+        deadline = time.monotonic() + 60
+        mode = mac.binary.stat().st_mode & 0o777
+        try:
+            while not image.exists():
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(.01)
+            proc.send_signal(signal.SIGSTOP)
+            if timeout:
+                time.sleep(4)
+            else:
+                run = mac.row("select id from runs where state='running'")[0]
+                mac.cli("cancel", str(run))
+            # Disable launch of this test copy. A mistaken exec would return
+            # permission denied and produce an error receipt.
+            mac.binary.chmod(0o600)
+            proc.send_signal(signal.SIGCONT)
+            log = proc.communicate(timeout=12)[0]
+            assert proc.returncode and "Stopped before VM launch" in log, log
+        finally:
+            mac.binary.chmod(mode)
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGCONT)
+                proc.terminate()
+    mac.verify("timeout" if timeout else "cancelled")
+    assert mac.row("select execute_ms from attempts order by id desc")[0] == 0
+    mac.cli("run", "rust-js")
+    mac.verify("passed")
 
 
 def faults(mac):
+    before_launch(mac)
+    mac.interrupt("SIGTERM", "rust-js-check", "large", "Compiling ")
+    mac.cli("run", "rust-js")
+    mac.verify("passed")
     for mode in ("cancel", "helper", "crash"):
         mac.interrupt(mode, "rust-js-check", "large", "Linux aarch64")
         mac.cli("run", "rust-js")
@@ -84,10 +145,7 @@ jobs:
         mac.git("-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
                 "commit", "-qm", "snapshot fault")
-        mac.cli("run", "limit", ok=False)
-        mac.verify("timeout")
-        mac.cli("run", "rust-js")
-        mac.verify("passed")
+        before_launch(mac, timeout=True)
         mac.cli("run", "rust-js-check", ok=False, timeout=3000)
         report = mac.verify("failed")
         assert "diff --git a/README.md b/README.md" in report
@@ -105,11 +163,14 @@ def check(directory, repo, inputs):
         print(mac.cli("stage", "rust-js-check"), flush=True)
         mac.clean()
     interrupt_pack(mac)
+    interrupt_pack(mac, hard=True)
     faults(mac)
     invalid_snapshot(mac)
     mac.cli("run", "rust-js-check", timeout=3000)
     report = mac.verify("passed")
-    for marker in (f"Verified guest revision {before[0]}", "$ tsc --noEmit",
+    for marker in ("Native resolver verified", "Node respawn verified",
+                   f"Verified guest revision {before[0]}", "$ tsc --noEmit",
+                   "Passed bun run typecheck", "Passed bun scripts/std-fresh.ts",
                    "Passed bun run fmt:check", "tests across 4 files.",
                    "(pass) adapter_drops.rs", "Passed cargo clippy --locked",
                    "Passed cargo test --locked", "test result:",

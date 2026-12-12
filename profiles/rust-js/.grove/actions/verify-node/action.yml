@@ -1,0 +1,22 @@
+version: 1
+steps:
+  - run: |
+      node - <<'JS'
+      const {execFileSync, fork} = require("node:child_process");
+      const {writeFileSync} = require("node:fs");
+      console.log("Node executable", process.execPath);
+      if (execFileSync(process.execPath, ["--version"], {encoding:"utf8"}).trim() !== process.version)
+        throw new Error("Node respawn version mismatch");
+      writeFileSync("/tmp/fork.cjs", "process.send(process.version)");
+      const resolver = require("./node_modules/.bun/node_modules/unrs-resolver");
+      const resolved = resolver.sync(process.cwd(), "./package.json");
+      if (resolved.path !== process.cwd() + "/package.json") throw new Error("native resolver failed");
+      console.log("Native resolver verified");
+      const child = fork("/tmp/fork.cjs");
+      let version;
+      child.on("message", v => { version = v });
+      child.on("close", code => {
+        if (code !== 0 || version !== process.version) process.exitCode = 1;
+        else console.log("Node respawn verified");
+      });
+      JS

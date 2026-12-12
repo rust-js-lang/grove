@@ -111,6 +111,7 @@ pub fn publish(file: &Path, dir: &Path, key: &str) -> Result<String> {
     output.sync_all()?;
     crate::provision::active()?;
     fs::rename(file, dir.join(format!("{key}.bundle")))?;
+    fs::File::open(dir)?.sync_all()?;
     Ok(hash)
 }
 

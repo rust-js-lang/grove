@@ -18,18 +18,30 @@ A clean trial installed 665 packages with lifecycle scripts disabled.
 
 ## Decision
 
-Stage package manifests, the lockfile and the three local CLI entry
-points into a fresh directory. Bun needs the latter to link workspace
-commands. They are never executed while provisioning.
+Stage package manifests, the lockfile and the CLI entry points named by
+each manifest's bin field. Support both strings and command maps. Require
+regular files within the declaring package. Bun needs these files to link
+workspace commands. They are never executed while provisioning.
 Use pinned Bun with an empty home, frozen lockfile and scripts disabled.
 Bundle workspace node_modules trees including relative links that resolve
-within the project. Bind the recipe key to the selected files, Bun pin,
+within the project. Bind the key to file paths, modes, content, Bun pin,
 install arguments and archive version. Include the actual archive digest
-in the run. Install Node 26
-in the guest under its own prefix to separate the runtime libraries from
-the compiler toolchain. Ship the merged check a Git pack containing only
+in the run.
+
+Install Node 26 under its own prefix. Starting Node via an explicit loader
+broke respawn because process.execPath pointed to the loader. Use pinned
+[patchelf](https://github.com/NixOS/patchelf) on the guest copy to set the
+interpreter and library search path. Both workspace profiles test direct
+execution, a fork, and native resolution of a package path. Bun skips the
+unrs-resolver 1.12.2 postinstall. Its Linux ARM64 musl binding is included
+in the staged tree and must actually resolve a file.
+
+Ship the combined check a Git pack containing only
 the selected commit and tree. Construct a shallow, remote-free guest repo
 and verify HEAD and the worktree before using Git-based checks.
+During run and stage, pass the locked descriptor to Git in the child
+after fork. Git then holds the slot through an abrupt supervisor exit.
+Read-only plan inspection does not reserve a slot.
 
 The Rust.js standard library check invokes Cargo with `-Zbuild-std`.
 Vendor the pinned Rust source workspace alongside the project using
@@ -50,7 +62,8 @@ the finished archive and publish it with a single rename under its key.
 Validate both values and strip the trailer before guest delivery. Replacing
 a recipe leaves no separate index or orphaned payload. Different recipes
 remain available for earlier revisions. Restage after upgrading Grove from
-the previous two-file format.
+the previous two-file format. The upgrade leaves legacy inputs untouched.
+Run tests/compiler.py and tests/workspace.py when changing this layout.
 
 ## Consequences
 

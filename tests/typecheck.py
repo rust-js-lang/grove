@@ -32,6 +32,7 @@ def test_types(directory, repo, inputs):
     report = mac.verify("passed")
     assert f"revision={before[0]}" in report
     assert "v26.13.1" in report and "$ tsc --noEmit" in report
+    assert "Native resolver verified" in report and "Node respawn verified" in report
     assert snapshot(mac) == before
     js = mac.home / "inputs/js"
     archives = list(js.glob("*.bundle"))

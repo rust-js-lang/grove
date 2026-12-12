@@ -1,6 +1,6 @@
 //! Provision a Linux workspace dependency tree without running lifecycle hooks.
 use crate::{compiler::pins, inputs, source::Source};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use flate2::{Compression, write::GzEncoder};
 use std::{
     fs,
@@ -23,39 +23,99 @@ const INSTALL: &[&str] = &[
     "--frozen-lockfile",
 ];
 // Bun links local workspace binaries only if their targets exist at install time.
-fn manifest(path: &str) -> bool {
-    matches!(
-        path,
-        "package.json" | "bun.lock" | "tooling/cli.js" | "tooling/check.js" | "create/index.js"
-    ) || path.ends_with("/package.json")
+fn bin_targets(package: &Path, data: &[u8]) -> Result<Vec<std::path::PathBuf>> {
+    use serde_json::Value;
+    use std::path::Component;
+    let manifest: Value = serde_json::from_slice(data)?;
+    let Some(bin) = manifest.get("bin") else {
+        return Ok(vec![]);
+    };
+    let targets: Vec<_> = match bin {
+        Value::String(_) => vec![bin],
+        Value::Object(map) => map.values().collect(),
+        _ => anyhow::bail!("invalid package bin"),
+    };
+    targets
+        .into_iter()
+        .map(|value| {
+            let path = Path::new(value.as_str().context("expected a bin path")?);
+            let mut target = std::path::PathBuf::new();
+            for part in path.components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::Normal(name) if name != "node_modules" => target.push(name),
+                    _ => anyhow::bail!("invalid bin target {}", path.display()),
+                }
+            }
+            ensure!(!target.as_os_str().is_empty(), "empty bin target");
+            Ok(package.parent().unwrap().join(target))
+        })
+        .collect()
 }
 
-fn key(src: &Source) -> Result<String> {
-    let mut manifests = std::collections::BTreeMap::new();
-    for item in tar::Archive::new(src.tar.as_slice()).entries()? {
-        let mut item = item?;
-        let path = item.path()?.to_string_lossy().into_owned();
-        if manifest(&path) {
+fn recipe(src: &Source, project: Option<&Path>) -> Result<String> {
+    let mut selected = std::collections::BTreeMap::new();
+    let mut bins = std::collections::BTreeSet::new();
+    for executables in [false, true] {
+        for item in tar::Archive::new(src.tar.as_slice()).entries()? {
+            let mut item = item?;
+            let path = item.path()?.into_owned();
+            if executables {
+                if !bins.remove(&path) {
+                    continue;
+                }
+            } else if path != Path::new("bun.lock") && !path.ends_with("package.json") {
+                continue;
+            }
             ensure!(
-                item.header().entry_type().is_file(),
-                "invalid manifest {path}"
+                item.header().entry_type().is_file() && !path.iter().any(|c| c == "node_modules"),
+                "invalid package input {}",
+                path.display()
             );
             let mut data = Vec::new();
             std::io::Read::read_to_end(&mut item, &mut data)?;
-            manifests.insert(path, inputs::digest(&data));
+            if !executables && path.ends_with("package.json") {
+                bins.extend(
+                    bin_targets(&path, &data)
+                        .with_context(|| format!("read {}", path.display()))?,
+                );
+            }
+            let mode = item.header().mode()? & 0o777;
+            if let Some(root) = project {
+                ensure!(
+                    path.components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_))),
+                    "unsafe package path"
+                );
+                let dest = root.join(&path);
+                fs::create_dir_all(dest.parent().unwrap())?;
+                fs::write(&dest, &data)?;
+                fs::set_permissions(dest, fs::Permissions::from_mode(mode))?;
+            }
+            selected.insert(path, (mode, inputs::digest(&data)));
         }
     }
-    ensure!(manifests.contains_key("bun.lock"), "missing bun.lock");
+    ensure!(bins.is_empty(), "missing workspace executable {bins:?}");
+    ensure!(
+        selected.contains_key(Path::new("bun.lock")),
+        "missing bun.lock"
+    );
     Ok(inputs::digest(&serde_json::to_vec(&(
-        "modules-v2",
+        "modules-v3",
         BUN,
         INSTALL,
-        manifests,
+        selected,
     ))?))
 }
 
+fn key(src: &Source) -> Result<String> {
+    recipe(src, None)
+}
+
 pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
-    let key = key(src)?;
+    let project = tmp.join("work");
+    fs::create_dir(&project)?;
+    let key = recipe(src, Some(&project))?;
     let dir = root.join("inputs/js");
     fs::create_dir_all(&dir)?;
     for (name, hash, url) in pins(NODE).chain(pins(BUN)) {
@@ -75,19 +135,6 @@ pub fn stage(root: &Path, src: &Source, tmp: &Path) -> Result<()> {
         "extract host Bun"
     );
     fs::set_permissions(&bun, fs::Permissions::from_mode(0o700))?;
-    let project = tmp.join("work");
-    fs::create_dir(&project)?;
-    // Isolate package resolution from checkout settings and project hooks.
-    for item in tar::Archive::new(src.tar.as_slice()).entries()? {
-        let mut item = item?;
-        let path = item.path()?.into_owned();
-        if manifest(&path.to_string_lossy()) {
-            ensure!(
-                !path.iter().any(|c| c == "node_modules") && item.unpack_in(&project)?,
-                "invalid manifest"
-            );
-        }
-    }
     let status = crate::provision::run(
         Command::new(bun)
             .current_dir(&project)
@@ -155,6 +202,28 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     #[test]
+    fn workspace_bins_are_confined_to_their_package() {
+        let file = Path::new("tools/package.json");
+        for json in [r#"{"bin":"./cli.js"}"#, r#"{"bin":{"tool":"cli.js"}}"#] {
+            assert_eq!(
+                bin_targets(file, json.as_bytes()).unwrap(),
+                vec![Path::new("tools/cli.js")]
+            );
+        }
+        for path in [
+            "",
+            "./",
+            "../escape",
+            "/absolute",
+            "node_modules/fake",
+            "./bin/../../escape",
+        ] {
+            let data = serde_json::to_vec(&serde_json::json!({"bin":path})).unwrap();
+            assert!(bin_targets(file, &data).is_err());
+        }
+    }
+
+    #[test]
     fn identity_covers_each_manifest_and_lock_but_ignores_edits_to_source() {
         fn snapshot(lock: &str, package: &str, source: &str) -> Source {
             let mut archive = tar::Builder::new(Vec::new());
@@ -166,6 +235,7 @@ mod tests {
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(content.len() as u64);
+                header.set_mode(0o644);
                 archive
                     .append_data(&mut header, path, content.as_bytes())
                     .unwrap();
@@ -176,10 +246,13 @@ mod tests {
                 tar: archive.into_inner().unwrap(),
             }
         }
-        let original = key(&snapshot("lock", "pkg", "a")).unwrap();
-        assert_eq!(original, key(&snapshot("lock", "pkg", "b")).unwrap());
-        assert_ne!(original, key(&snapshot("lock", "other", "a")).unwrap());
-        assert_ne!(original, key(&snapshot("new", "pkg", "a")).unwrap());
+        let original = key(&snapshot("lock", "{}", "a")).unwrap();
+        assert_eq!(original, key(&snapshot("lock", "{}", "b")).unwrap());
+        assert_ne!(
+            original,
+            key(&snapshot("lock", r#"{"version":"1"}"#, "a")).unwrap()
+        );
+        assert_ne!(original, key(&snapshot("new", "{}", "a")).unwrap());
     }
 
     #[test]

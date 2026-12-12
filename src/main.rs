@@ -29,14 +29,13 @@ fn main() -> Result<()> {
     }
     let arg = args.next();
     ensure!(args.next().is_none(), "unexpected argument");
-    let mut planned = None;
-    if matches!(command.as_str(), "plan" | "run") {
+    let resolve = |slot: Option<&fs::File>| -> Result<_> {
         let name = arg.as_deref().unwrap_or("check");
         let profile = matches!(
             name,
             "rust-js" | "rust-js-compiler" | "rust-js-types" | "rust-js-check"
         );
-        let src = source::Source::capture(profile)?;
+        let src = source::Source::capture(profile, slot)?;
         let graph = plan::compile(
             &src.files,
             match name {
@@ -47,11 +46,11 @@ fn main() -> Result<()> {
                 _ => name,
             },
         )?;
-        if command == "plan" {
-            println!("{}", serde_json::to_string_pretty(&graph)?);
-            return Ok(());
-        }
-        planned = Some((src, graph));
+        Ok((src, graph))
+    };
+    if command == "plan" {
+        println!("{}", serde_json::to_string_pretty(&resolve(None)?.1)?);
+        return Ok(());
     }
     let provisioning = matches!(command.as_str(), "dev" | "stage");
     runner::signals();
@@ -82,22 +81,14 @@ fn main() -> Result<()> {
             ) => {}
         _ => anyhow::bail!("invalid invocation, see grove --help"),
     }
-    let _slot = runner::lock(&root.join("slot.lock"))?;
+    let slot = runner::lock(&root.join("slot.lock"))?;
     let local = runner::Local {
         root: &root,
         id: coordinator::identity(&db)?,
     };
     coordinator::reconcile(&local, &db)?;
     if command == "stage" {
-        let src = source::Source::capture(true)?;
-        let graph = plan::compile(
-            &src.files,
-            match arg.as_deref() {
-                Some("rust-js-types") => "types",
-                Some("rust-js-check") => "development",
-                _ => "compiler",
-            },
-        )?;
+        let (src, graph) = resolve(Some(&slot))?;
         return provision::with_workspace(&root, |tmp| {
             inputs::install(&root.join("inputs"), tmp)?;
             if graph.iter().any(|n| n.rust) {
@@ -111,7 +102,8 @@ fn main() -> Result<()> {
             Ok(())
         });
     }
-    if let Some((src, graph)) = planned {
+    if command == "run" {
+        let (src, graph) = resolve(Some(&slot))?;
         let vendor = graph
             .iter()
             .any(|n| n.rust)
@@ -123,7 +115,7 @@ fn main() -> Result<()> {
             .then(|| javascript::bundle(&root, &src))
             .transpose()?;
         let pack = (arg.as_deref() == Some("rust-js-check"))
-            .then(|| src.pack())
+            .then(|| src.pack(&slot))
             .transpose()?;
         return coordinator::run(
             &[&local],

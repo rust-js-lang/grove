@@ -9,83 +9,100 @@ pub struct Source {
     pub files: Files,
 }
 
-fn git(args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("/usr/bin/git").args(args).output()?;
-    ensure!(
-        out.status.success(),
-        "git failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Ok(out.stdout)
+// The Git child inherits the same flock as the supervisor. If SIGKILL
+// interrupts a snapshot, admission and recovery stay blocked until Git
+// closes it. Unlocked plan inspection never reserves a runner.
+fn git(slot: Option<&std::fs::File>, args: &[&str], ids: &[u8]) -> Result<Vec<u8>> {
+    use std::{
+        io::Write,
+        os::{fd::AsRawFd, unix::process::CommandExt},
+        process::Stdio,
+    };
+    let mut command = Command::new("/usr/bin/git");
+    if let Some(file) = slot {
+        let fd = file.as_raw_fd();
+        // Only alter the child's descriptor table. fcntl is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut pack = command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    const MAX: u64 = 512 * 1024 * 1024;
+    let mut input = pack.stdin.take().unwrap();
+    let output = pack.stdout.take().unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || input.write_all(ids));
+        let reader = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            output.take(MAX + 1).read_to_end(&mut bytes)?;
+            Ok::<_, std::io::Error>(bytes)
+        });
+        let status = loop {
+            if let Some(status) = pack.try_wait()? {
+                break status;
+            }
+            if crate::runner::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = pack.kill();
+                pack.wait()?;
+                anyhow::bail!("snapshot interrupted");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        };
+        writer
+            .join()
+            .map_err(|_| anyhow::anyhow!("snapshot writer failed"))??;
+        let bytes = reader
+            .join()
+            .map_err(|_| anyhow::anyhow!("snapshot reader failed"))??;
+        ensure!(
+            status.success() && bytes.len() as u64 <= MAX,
+            "Git snapshot failed or exceeded 512 MiB"
+        );
+        Ok(bytes)
+    })
 }
 
 impl Source {
-    // Include only the selected commit and its tree. No other references,
-    // host Git settings, reflog or repository credentials enter the guest.
-    pub fn pack(&self) -> Result<Vec<u8>> {
-        use std::{io::Write, process::Stdio};
-        let ids = git(&[
-            "rev-list",
-            "--objects",
-            "--no-walk",
-            "--no-object-names",
-            &self.revision,
-        ])?;
-        let mut pack = Command::new("/usr/bin/git")
-            .args([
+    pub fn pack(&self, slot: &std::fs::File) -> Result<Vec<u8>> {
+        let ids = git(
+            Some(slot),
+            &[
+                "rev-list",
+                "--objects",
+                "--no-walk",
+                "--no-object-names",
+                &self.revision,
+            ],
+            &[],
+        )?;
+        git(
+            Some(slot),
+            &[
                 "pack-objects",
                 "-q",
                 "--stdout",
                 "--threads=1",
                 "--no-reuse-object",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        const MAX: u64 = 512 * 1024 * 1024;
-        let mut input = pack.stdin.take().unwrap();
-        let output = pack.stdout.take().unwrap();
-        std::thread::scope(|scope| {
-            let writer = scope.spawn(move || input.write_all(&ids));
-            let reader = scope.spawn(move || {
-                let mut bytes = Vec::new();
-                output.take(MAX + 1).read_to_end(&mut bytes)?;
-                Ok::<_, std::io::Error>(bytes)
-            });
-            let status = loop {
-                if let Some(status) = pack.try_wait()? {
-                    break status;
-                }
-                if crate::runner::STOP.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = pack.kill();
-                    pack.wait()?;
-                    anyhow::bail!("snapshot packing interrupted");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            };
-            writer
-                .join()
-                .map_err(|_| anyhow::anyhow!("snapshot writer failed"))??;
-            let bytes = reader
-                .join()
-                .map_err(|_| anyhow::anyhow!("snapshot reader failed"))??;
-            ensure!(
-                status.success() && bytes.len() as u64 <= MAX,
-                "could not pack snapshot within guest budget"
-            );
-            Ok(bytes)
-        })
+            ],
+            &ids,
+        )
     }
 
-    pub fn capture(profile: bool) -> Result<Self> {
-        let revision = String::from_utf8(git(&["rev-parse", "--verify", "HEAD^{commit}"])?)?
-            .trim()
-            .to_owned();
-        let tar = git(&["archive", "--format=tar", &revision])?;
-        ensure!(
-            tar.len() <= 512 * 1024 * 1024,
-            "snapshot exceeds 512 MiB guest input budget"
-        );
+    pub fn capture(profile: bool, slot: Option<&std::fs::File>) -> Result<Self> {
+        let revision =
+            String::from_utf8(git(slot, &["rev-parse", "--verify", "HEAD^{commit}"], &[])?)?
+                .trim()
+                .to_owned();
+        let tar = git(slot, &["archive", "--format=tar", &revision], &[])?;
         let mut files = Files::new();
         for e in tar::Archive::new(tar.as_slice()).entries()? {
             let mut e = e?;
@@ -134,6 +151,10 @@ impl Source {
                 (
                     ".grove/workflows/verify.yml",
                     include_str!("../profiles/rust-js/.grove/workflows/verify.yml"),
+                ),
+                (
+                    ".grove/actions/verify-node/action.yml",
+                    include_str!("../profiles/rust-js/.grove/actions/verify-node/action.yml"),
                 ),
                 (
                     ".grove/actions/prepare/action.yml",

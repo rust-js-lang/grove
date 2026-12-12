@@ -10,6 +10,10 @@ fn files() -> Files {
             include_str!("../profiles/rust-js/.grove/workflows/verify.yml"),
         ),
         (
+            ".grove/actions/verify-node/action.yml",
+            include_str!("../profiles/rust-js/.grove/actions/verify-node/action.yml"),
+        ),
+        (
             ".grove/actions/prepare/action.yml",
             include_str!("../profiles/rust-js/.grove/actions/prepare/action.yml"),
         ),
