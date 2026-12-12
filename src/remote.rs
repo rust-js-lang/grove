@@ -81,17 +81,23 @@ enum Response {
     },
 }
 
-pub struct Remote<S> {
+pub struct Remote {
     pub id: String,
-    pub stream: RefCell<S>,
+    pub stream: RefCell<crate::transport::Channel>,
     pub bun: bool,
     pub rust: bool,
     pub javascript: bool,
 }
 
-impl<S: Read + Write> Remote<S> {
-    fn deliver(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Result<Receipt> {
+impl Remote {
+    fn deliver(
+        &self,
+        job: Attempt,
+        cancel: &dyn Fn() -> bool,
+        reply_limit: Duration,
+    ) -> Result<Receipt> {
         let stream = &mut *self.stream.borrow_mut();
+        stream.sock.transfer();
         let bundles = job.bundles;
         let work = Job {
             runner: self.id.clone(),
@@ -145,9 +151,16 @@ impl<S: Read + Write> Remote<S> {
             "worker did not acknowledge inputs"
         );
         send(stream, &cancel())?;
-        let start = Instant::now();
+        let deadline = Instant::now() + job.timeout + Duration::from_secs(30);
         loop {
-            match receive(stream)? {
+            let reply_by = deadline.min(Instant::now() + reply_limit);
+            stream.sock.until(reply_by, false);
+            let response = receive(stream)?;
+            ensure!(
+                Instant::now() < reply_by,
+                "runner exceeded the assignment deadline"
+            );
+            match response {
                 Response::Ready | Response::Received | Response::Discarded { .. } => {
                     bail!("unexpected runner response")
                 }
@@ -155,10 +168,6 @@ impl<S: Read + Write> Remote<S> {
                     if let Some(data) = log {
                         (job.progress)(&data);
                     }
-                    ensure!(
-                        start.elapsed() < job.timeout + Duration::from_secs(30),
-                        "runner exceeded the assignment deadline"
-                    );
                     send(stream, &cancel())?;
                 }
                 Response::End {
@@ -204,11 +213,13 @@ impl<S: Read + Write> Remote<S> {
     }
 
     pub fn close(&self) -> Result<()> {
-        send(&mut *self.stream.borrow_mut(), &Request::Close)
+        let stream = &mut *self.stream.borrow_mut();
+        stream.sock.exchange();
+        send(stream, &Request::Close)
     }
 }
 
-impl<S: Read + Write> Runner for Remote<S> {
+impl Runner for Remote {
     fn id(&self) -> &str {
         &self.id
     }
@@ -217,6 +228,7 @@ impl<S: Read + Write> Runner for Remote<S> {
     }
     fn reconcile(&self, pending: Option<&str>) -> Result<()> {
         let stream = &mut *self.stream.borrow_mut();
+        stream.sock.exchange();
         send(stream, &Request::Recover(pending.map(String::from)))?;
         ensure!(
             matches!(receive(stream)?, Response::Ready),
@@ -226,23 +238,27 @@ impl<S: Read + Write> Runner for Remote<S> {
     }
     fn dispatch(&self, job: Attempt, cancel: &dyn Fn() -> bool) -> Receipt {
         let lease = job.id.to_owned();
-        self.deliver(job, cancel).unwrap_or_else(|e| Receipt {
-            runner: self.id.clone(),
-            lease,
-            result: Err(e),
-            cleanup: Err(anyhow::anyhow!("remote teardown unconfirmed")),
-            cleanup_ms: 0,
-        })
+        self.deliver(job, cancel, Duration::from_secs(10))
+            .unwrap_or_else(|e| Receipt {
+                runner: self.id.clone(),
+                lease,
+                result: Err(e),
+                cleanup: Err(anyhow::anyhow!("remote teardown unconfirmed")),
+                cleanup_ms: 0,
+            })
     }
 }
 
-pub fn serve<S: Read + Write + Send>(stream: &mut S, local: &dyn Runner) -> Result<()> {
+pub fn serve(stream: &mut crate::transport::WorkerChannel, local: &dyn Runner) -> Result<()> {
+    stream.sock.transfer();
     let Request::Recover(lease) = receive(stream)? else {
         bail!("missing initial reconciliation")
     };
     local.reconcile(lease.as_deref())?;
     send(stream, &Response::Ready)?;
+
     loop {
+        stream.sock.transfer();
         let assignment = match receive(stream)? {
             Request::Work(job) => job,
             Request::Close => return Ok(()),
@@ -285,6 +301,7 @@ pub fn serve<S: Read + Write + Send>(stream: &mut S, local: &dyn Runner) -> Resu
         };
         send(stream, &Response::Received)?;
         let cancel = AtomicBool::new(receive::<bool>(stream)?);
+
         let progress = Mutex::new(None::<String>);
         let receipt = std::thread::scope(|scope| -> Result<Receipt> {
             let (done, wait) = mpsc::channel();
@@ -300,6 +317,7 @@ pub fn serve<S: Read + Write + Send>(stream: &mut S, local: &dyn Runner) -> Resu
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
+                    link.sock.exchange();
                     let log = progress.lock().unwrap().take();
                     let exchange =
                         send(link, &Response::Tick(log)).and_then(|_| receive::<bool>(link));
@@ -335,6 +353,7 @@ pub fn serve<S: Read + Write + Send>(stream: &mut S, local: &dyn Runner) -> Resu
         });
         let cleanup_error = receipt.cleanup.err().map(|err| format!("{err:#}"));
         let clean = cleanup_error.is_none();
+        stream.sock.exchange();
         send(
             stream,
             &Response::End {
@@ -350,6 +369,9 @@ pub fn serve<S: Read + Write + Send>(stream: &mut S, local: &dyn Runner) -> Resu
         )
         .context("return VM receipt")?;
         ensure!(clean, "cleanup requires reconciliation");
+        if crate::runner::STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
     }
 }
 
@@ -456,6 +478,149 @@ mod tests {
             }
             remote.close()?;
             handle.join().unwrap()
+        })
+    }
+    // A pinned peer can still send an old lease, a malformed result or
+    // a valid result too late. Exercise the wire, not just the DB guard.
+    #[test]
+    fn reject_wrong_or_late_receipts() -> Result<()> {
+        for fault in [
+            "wrong runner",
+            "wrong lease",
+            "wrong discard",
+            "late",
+            "stalled",
+        ] {
+            let controller = Identity::new()?;
+            let worker = Identity::new()?;
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            thread::scope(|scope| -> Result<()> {
+                let handle = scope.spawn(|| -> Result<()> {
+                    let mut peer =
+                        worker.connect(TcpStream::connect(address)?, &controller.certificate)?;
+                    let Request::Work(work) = receive(&mut peer)? else {
+                        bail!("missing work")
+                    };
+                    if fault == "wrong discard" {
+                        assert!(work.download(&mut peer)?.is_none());
+                        return send(
+                            &mut peer,
+                            &Response::Discarded {
+                                runner: "mini".into(),
+                                lease: "old".into(),
+                            },
+                        );
+                    }
+                    assert!(work.download(&mut peer)?.is_some());
+                    send(&mut peer, &Response::Received)?;
+                    assert!(!receive::<bool>(&mut peer)?);
+                    if fault == "stalled" {
+                        peer.write_all(&[0, 0])?;
+                        peer.flush()?;
+                        thread::sleep(Duration::from_millis(500));
+                        return Ok(());
+                    }
+                    if fault == "late" {
+                        thread::sleep(Duration::from_millis(120));
+                    }
+                    send(
+                        &mut peer,
+                        &Response::End {
+                            runner: if fault == "wrong runner" {
+                                "other".into()
+                            } else {
+                                work.runner
+                            },
+                            lease: if fault == "wrong lease" {
+                                "old".into()
+                            } else {
+                                work.lease
+                            },
+                            status: "passed".into(),
+                            log: "pass".into(),
+                            prepare_ms: 1,
+                            execute_ms: 1,
+                            cleanup_ms: 1,
+                            cleanup_error: None,
+                        },
+                    )
+                });
+                let stream = controller.accept(listener.accept()?.0, &worker.certificate)?;
+                let remote = Remote {
+                    id: "mini".into(),
+                    stream: RefCell::new(stream),
+                    bun: false,
+                    rust: false,
+                    javascript: false,
+                };
+                let job = Attempt {
+                    id: "91",
+                    source: b"source",
+                    bundles: Default::default(),
+                    script: "true",
+                    bun: false,
+                    timeout: Duration::from_secs(1),
+                    progress: &|_| {},
+                };
+                let started = Instant::now();
+                let result =
+                    remote.deliver(job, &|| fault == "wrong discard", Duration::from_millis(60));
+                let err = result.err().context("unexpected pass")?.to_string();
+                match fault {
+                    "wrong discard" => assert!(err.contains("discard receipt"), "{err}"),
+                    "wrong runner" | "wrong lease" => {
+                        assert!(err.contains("delivery receipt"), "{err}")
+                    }
+                    _ => {
+                        assert!(err.contains("deadline"), "{err}");
+                        assert!(started.elapsed() < Duration::from_millis(450));
+                    }
+                }
+                handle.join().unwrap()
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn assignment_must_name_this_worker() -> Result<()> {
+        let controller = Identity::new()?;
+        let worker = Identity::new()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        thread::scope(|scope| -> Result<()> {
+            let handle = scope.spawn(|| -> Result<()> {
+                let mut peer =
+                    worker.connect(TcpStream::connect(address)?, &controller.certificate)?;
+                serve(&mut peer, &Stub)
+            });
+            let mut link = controller.accept(listener.accept()?.0, &worker.certificate)?;
+            send(&mut link, &Request::Recover(Some("88".into())))?;
+            assert!(matches!(receive(&mut link)?, Response::Ready));
+            send(
+                &mut link,
+                &Request::Work(Box::new(Job {
+                    runner: "other".into(),
+                    lease: "91".into(),
+                    script: "true".into(),
+                    seconds: 2,
+                    bun: false,
+                    source: Blob::new(b""),
+                    vendor: None,
+                    js: None,
+                    git: None,
+                })),
+            )?;
+            assert!(
+                handle
+                    .join()
+                    .unwrap()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid runner")
+            );
+            Ok(())
         })
     }
 }

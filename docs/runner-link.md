@@ -46,7 +46,8 @@ grove worker 127.0.0.1:47731 "$pair/controller.der"
 
 Read the verdict on the coordinator. Use `grove status ID` with the printed
 run number to compare the receipt's runner with the worker fingerprint and
-check for `cleanup=verified`. The worker exits at the end of the plan.
+check for `cleanup=verified`. Each job starts a new guest even when the session stays open. The worker
+exits at the end of the plan.
 Start both commands again for the next plan. For a staged profile, run
 `grove stage NAME` on the coordinator before starting the listener.
 
@@ -62,7 +63,21 @@ grove recover --listen 127.0.0.1:47731 "$pair/worker.der"
 
 Recovery does not launch a job. Confirm verified cleanup before starting
 a fresh run. A local recovery cannot clear a remote lease. Preserve both
-homes if either end reports uncertain ownership.
+homes if either end reports uncertain ownership. An unresolved lease blocks
+that worker. A local run or a run on another worker can still proceed.
+
+If the worker receives SIGTERM while running a guest, it stops the guest
+and tries to deliver a verified cancellation. A cancelled receipt ends the
+whole plan as cancelled, including when the coordinator did not request
+the stop. An interrupted upload or a missing final receipt leaves the
+attempt unverified until that worker reconnects. Acknowledging cleanup
+during recovery marks the attempt interrupted. A new attempt is required
+to pass.
+
+Allow ten seconds for the TLS handshake and each heartbeat or final reply.
+The worker permits up to a minute without progress between jobs and up
+to five minutes for the boot inputs and each assignment transfer separately.
+A slow connection can require repeating a transfer.
 
 ## Boundaries
 
@@ -70,7 +85,7 @@ Only use peers trusted to receive the full source snapshot and return
 truthful results. The coordinator opens one TCP listener per invocation.
 The first incoming connection consumes that listener, even if authentication
 fails. The worker accepts no inbound connections. To test across two Macs,
-install the same signed build on each, exchange only public certificates
+install byte-identical copies of the signed executable, exchange only public certificates
 through an authenticated channel and use the coordinator's reachable private
 IP on both commands. Restrict access to that port to the expected worker.
 Transfer time and memory use grow with the staged inputs. The worker allows

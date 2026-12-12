@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -24,8 +25,23 @@ jobs:
     runs-on: [linux, arm64]
     steps:
       - run: test ! -e /root/token && touch /root/token && echo active; sleep 90
+  second:
+    runs-on: [linux, arm64]
+    steps:
+      - run: echo unexpected
 """)
-    for name, command in [("error", "exit 1"), ("timeout", "sleep 90")]:
+    (workflows / "pair.yml").write_text("""version: 1
+jobs:
+  first:
+    runs-on: [linux, arm64]
+    steps:
+      - run: touch /root/token && echo created
+  second:
+    runs-on: [linux, arm64]
+    steps:
+      - run: test ! -e /root/token && echo isolated
+""")
+    for name, command in [("lost", "sleep 2"), ("error", "exit 1"), ("timeout", "sleep 90")]:
         (workflows / (name + ".yml")).write_text(f"""version: 1
 jobs:
   check:
@@ -63,15 +79,15 @@ def run(root, repo, inputs, workspace):
     worker_id = hashlib.sha256((root / "worker.der").read_bytes()).hexdigest()
 
     @contextmanager
-    def session(*args, pin="worker.der", role="worker"):
-        cwd = root / "fixture" if set(args) & {"slow", "error", "timeout"} else repo
+    def session(*args, pin="worker.der", role="worker", controller="coordinator.der"):
+        cwd = root / "fixture" if set(args) & {"pair", "lost", "slow", "error", "timeout"} else repo
         with subprocess.Popen([binary, *args, "--listen", "127.0.0.1:0", root / pin],
                               cwd=cwd, env=env("coordinator"), stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as ctl:
             try:
                 line = ctl.stderr.readline()
                 assert line.startswith("Listening on 127.0.0.1:"), line
-                with subprocess.Popen([binary, "worker", line.split()[2], root / "coordinator.der"],
+                with subprocess.Popen([binary, "worker", line.split()[2], root / controller],
                                       env=env(role), cwd=root, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True) as worker:
                     try:
@@ -91,7 +107,7 @@ def run(root, repo, inputs, workspace):
             assert worker.returncode == 0 and "cleanup=verified" in out, (out, err, failure)
         return out, err
 
-    def clean():
+    def resources_released():
         for role in ["coordinator", "worker", "other"]:
             home = root / role
             allowed = {"history.db", "history.db-shm", "history.db-wal",
@@ -106,6 +122,9 @@ def run(root, repo, inputs, workspace):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert os.fsencode(binary) + b" __vm" not in subprocess.check_output(
             ["ps", "-ax", "-o", "command="])
+
+    def clean():
+        resources_released()
         assert not db.execute("select id from attempts where clean=0").fetchall()
         assert not db.execute("select id from runs where state in ('running','quarantined')").fetchall()
 
@@ -125,6 +144,10 @@ def run(root, repo, inputs, workspace):
             finish(*pair, success=False)
             assert pair[1].returncode
         clean()
+        with session("run", "slow", controller="other.der") as pair:
+            finish(*pair, success=False)
+            assert pair[1].returncode
+        clean()
         (files / "base").write_bytes(b"bad")
         with session("run", "slow") as pair:
             _, err = finish(*pair, success=False)
@@ -132,13 +155,17 @@ def run(root, repo, inputs, workspace):
         clean()
         assert not db.execute("select id from runs").fetchall()
         shutil.copy2(inputs / "base", files / "base")
-        print("Verified wrong peer and interrupted boot transfer", flush=True)
+        print("Verified both wrong pins and corrupt base after kernel delivery", flush=True)
         local = subprocess.run([binary, "run", "rust-js"], env=env("coordinator"), cwd=repo,
                                check=True, capture_output=True, text=True, timeout=60)
         local_cases = cases(local.stdout)
         local_digest = db.execute("select digest from runs").fetchone()[0]
         clean()
         probe()
+        with session("run", "pair") as pair:
+            out, _ = finish(*pair)
+            assert "created" in out and "isolated" in out and out.count("cleanup=verified") == 2
+        clean()
         for name, expected in [("error", "failed"), ("timeout", "timeout")]:
             with session("run", name) as pair:
                 out, _ = finish(*pair, success=False)
@@ -147,16 +174,57 @@ def run(root, repo, inputs, workspace):
             assert db.execute("select state,clean from attempts order by id desc limit 1").fetchone() == (expected, 1)
             print("Verified", expected, flush=True)
             probe()
-        for fault in ["controller", "worker", "cancel", "worker-term"]:
-            crash = fault in ("controller", "worker")
-            with session("run", "slow") as (ctl, worker):
+        for fault in ["controller", "worker", "cancel", "worker-term", "lost", "stall", "upload", "upload-kill"]:
+            uploading = fault.startswith("upload")
+            crash = fault not in ("cancel", "worker-term")
+            if fault == "upload":
+                # Enlarge only the last fixture snapshot. Stop the sender once
+                # worker RSS records pages from the source, before dispatch.
+                with (root / "fixture/padding").open("wb") as padding:
+                    padding.truncate(128 * 1024 * 1024)
+                subprocess.run(["git", "add", "padding"], cwd=root / "fixture", check=True)
+                subprocess.run(["git", "-c", "user.name=Grove", "-c", "user.email=test@example.invalid",
+                                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                                "commit", "-qm", "padding"], cwd=root / "fixture", check=True)
+            with session("run", "lost" if fault == "lost" else "slow") as (ctl, worker):
                 deadline = time.monotonic() + 20
-                while not db.execute("select id from attempts where state='running' "
-                                     "and instr(log,'active')>0").fetchone():
+                def ready():
+                    if uploading:
+                        rss = subprocess.check_output(["ps", "-p", str(worker.pid), "-o", "rss="])
+                        return int(rss) > 64 * 1024
+                    marker = "isolated" if fault == "lost" else "active"
+                    return db.execute("select id from attempts where state='running' and instr(log,?)>0",
+                                      (marker,)).fetchone()
+
+                while not ready():
                     assert time.monotonic() < deadline and ctl.poll() is None and worker.poll() is None
-                    time.sleep(.05)
+                    time.sleep(.005 if uploading else .05)
                 run_id = db.execute("select max(id) from runs").fetchone()[0]
-                if fault == "controller":
+                if uploading or fault in ("lost", "stall"):
+                    ctl.send_signal(signal.SIGSTOP)
+                    attempt = root / "worker/attempt"
+                    if uploading:
+                        assert not attempt.exists()
+                        if fault == "upload":
+                            worker.terminate()
+                            assert worker.wait(timeout=3)
+                            ctl.send_signal(signal.SIGCONT)
+                        else:
+                            ctl.kill()
+                            assert worker.wait(timeout=3)
+                        assert not attempt.exists()
+                    else:
+                        assert attempt.exists()
+                        deadline = time.monotonic() + 15
+                        while attempt.exists() or (root / "worker/lease").exists():
+                            assert time.monotonic() < deadline
+                            time.sleep(.05)
+                        if fault == "lost":
+                            # The coordinator was paused through the guest's
+                            # normal exit. It cannot have committed the receipt.
+                            assert worker.poll() is None
+                        ctl.kill()
+                elif fault == "controller":
                     ctl.kill()
                 elif fault == "worker":
                     worker.kill()
@@ -169,9 +237,12 @@ def run(root, repo, inputs, workspace):
                 assert (worker.returncode == 0) != crash
             query = "select state,clean from attempts where run=?"
             assert db.execute(query, (run_id,)).fetchone()[1] == int(not crash)
+            assert db.execute("select count(*) from attempts where run=?", (run_id,)).fetchone() == (1,)
             if fault != "worker":
-                for name in ("attempt", "lease"):
-                    assert not (root / "worker" / name).exists()
+                resources_released()
+            else:
+                assert (root / "worker/lease").is_file()
+                assert (root / "worker/attempt").is_dir()
             if crash:
                 rec = subprocess.run([binary, "recover"], env=env("coordinator"), cwd=root,
                                      capture_output=True, text=True)
@@ -187,6 +258,7 @@ def run(root, repo, inputs, workspace):
             clean()
             expected = "interrupted" if crash else "cancelled"
             assert db.execute(query, (run_id,)).fetchone() == (expected, 1)
+            assert db.execute("select state from runs where id=?", (run_id,)).fetchone() == (expected,)
             print("Verified", fault, flush=True)
             probe()
 
@@ -197,6 +269,8 @@ def run(root, repo, inputs, workspace):
                 for marker in [f"Verified guest revision {head}", "Node respawn verified",
                                "Native resolver verified", "Passed bun run typecheck",
                                "Passed bun scripts/std-fresh.ts", "(pass) adapter_drops.rs",
+                               "Passed bun run fmt:check", "Passed bun run --cwd examples/vite-react build",
+                               "Passed git diff --exit-code HEAD -- crates/rust-js-program/src/runtime/std_sites.js",
                                "Passed cargo clippy", "Passed cargo test",
                                "Passed cargo check --locked --target wasm32-wasip1"]:
                     assert marker in out, marker

@@ -5,7 +5,12 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     server::WebPkiClientVerifier,
 };
-use std::{net::TcpStream, sync::Arc, time::Duration};
+use std::{
+    io::{self, Read, Write},
+    net::TcpStream,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const NAME: &str = "grove.invalid";
 const PROTOCOL: &[u8] = b"grove/1";
@@ -66,11 +71,7 @@ impl Identity {
         vec![self.certificate.clone().into()]
     }
 
-    pub fn accept(
-        &self,
-        socket: TcpStream,
-        worker: &[u8],
-    ) -> Result<StreamOwned<ServerConnection, TcpStream>> {
+    pub fn accept(&self, socket: TcpStream, worker: &[u8]) -> Result<Channel> {
         let verifier =
             WebPkiClientVerifier::builder_with_provider(roots(worker)?.into(), provider())
                 .build()?;
@@ -86,11 +87,7 @@ impl Identity {
         Ok(session)
     }
 
-    pub fn connect(
-        &self,
-        socket: TcpStream,
-        coordinator: &[u8],
-    ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    pub fn connect(&self, socket: TcpStream, coordinator: &[u8]) -> Result<WorkerChannel> {
         let mut config = ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots(coordinator)?)
@@ -114,12 +111,81 @@ fn roots(peer: &[u8]) -> Result<RootCertStore> {
     trust.add(CertificateDer::from(peer))?;
     Ok(trust)
 }
-fn configure(socket: TcpStream) -> Result<TcpStream> {
+pub type Channel = StreamOwned<ServerConnection, Socket>;
+pub type WorkerChannel = StreamOwned<ClientConnection, Socket>;
+
+// Check wall time beneath TLS. A trickle of bytes must not keep a
+// partially received frame, handshake or assignment alive indefinitely.
+pub struct Socket {
+    tcp: TcpStream,
+    end: Instant,
+    interruptible: bool,
+}
+impl Socket {
+    pub fn until(&mut self, deadline: Instant, interruptible: bool) {
+        self.end = deadline;
+        self.interruptible = interruptible;
+    }
+    pub fn transfer(&mut self) {
+        self.until(Instant::now() + Duration::from_secs(300), true);
+    }
+    pub fn exchange(&mut self) {
+        self.until(Instant::now() + Duration::from_secs(10), false);
+    }
+    fn attempt(
+        &mut self,
+        mut action: impl FnMut(&mut TcpStream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        let idle = Instant::now() + Duration::from_secs(60);
+        loop {
+            if self.interruptible && crate::runner::STOP.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(io::Error::other("runner transfer interrupted"));
+            }
+            if Instant::now() >= self.end.min(idle) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "runner link deadline expired",
+                ));
+            }
+            match action(&mut self.tcp) {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.attempt(|tcp| tcp.read(buf))
+    }
+}
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.attempt(|tcp| tcp.write(buf))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+fn configure(socket: TcpStream) -> Result<Socket> {
     socket.set_nonblocking(false)?;
-    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-    socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let poll = Some(Duration::from_millis(200));
+    socket.set_read_timeout(poll)?;
+    socket.set_write_timeout(poll)?;
     socket.set_nodelay(true)?;
-    Ok(socket)
+    Ok(Socket {
+        tcp: socket,
+        end: Instant::now() + Duration::from_secs(10),
+        interruptible: true,
+    })
 }
 fn verify_peer(state: &rustls::CommonState, expected: &[u8]) -> Result<()> {
     let peer = state

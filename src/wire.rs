@@ -60,6 +60,10 @@ impl Blob {
         ensure!(self.length <= INPUT_LIMIT, "input exceeds guest budget");
         let mut data = vec![0; self.length as usize];
         for chunk in data.chunks_mut(CHUNK) {
+            ensure!(
+                !crate::runner::STOP.load(std::sync::atomic::Ordering::Relaxed),
+                "assignment download interrupted"
+            );
             let mut tag = [0];
             stream.read_exact(&mut tag)?;
             match tag[0] {

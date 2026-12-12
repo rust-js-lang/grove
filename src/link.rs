@@ -18,8 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Channel = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
-
 fn keys(root: &Path) -> Result<Identity> {
     use std::os::unix::fs::MetadataExt;
     ensure!(
@@ -79,17 +77,11 @@ fn inventory(bun: bool, rust: bool, js: bool) -> Vec<(String, &'static str)> {
     files
 }
 
-fn recipe() -> String {
-    inputs::digest(
-        &serde_json::to_vec(&(
-            crate::compiler::GUEST,
-            crate::javascript::NODE,
-            inputs::INPUTS,
-            include_str!("guest.sh"),
-            include_str!("vm.m"),
-        ))
-        .unwrap(),
-    )
+// The trial installs the same signed artifact at both ends. Require
+// matching VM code, protocol, guest scripts and pins before sending data.
+// This is compatibility detection, not attestation of a trusted operator.
+fn build_digest() -> Result<String> {
+    Ok(inputs::digest(&std::fs::read(std::env::current_exe()?)?))
 }
 
 pub fn listen(
@@ -97,7 +89,7 @@ pub fn listen(
     address: SocketAddr,
     path: &Path,
     plan: Option<&[crate::plan::Node]>,
-) -> Result<Remote<Channel>> {
+) -> Result<Remote> {
     let pin = peer(path)?;
     let identity = keys(root)?;
     ensure!(
@@ -128,7 +120,11 @@ pub fn listen(
     };
     let mut stream = identity.accept(socket, &pin)?;
     let version: String = wire::receive(&mut stream)?;
-    ensure!(version == recipe(), "runner input pins differ");
+    ensure!(
+        version == build_digest()?,
+        "Grove builds differ, install the same signed binary on both peers"
+    );
+    stream.sock.transfer();
     let tools = plan.map(|nodes| {
         (
             nodes.iter().any(|n| n.bun),
@@ -202,8 +198,10 @@ pub fn worker(root: &Path, address: SocketAddr, path: &Path) -> Result<()> {
     use std::io::Read;
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .context("connect to coordinator")?;
+
     let mut stream = identity.connect(socket, &peer)?;
-    wire::send(&mut stream, &recipe())?;
+    stream.sock.transfer();
+    wire::send(&mut stream, &build_digest()?)?;
     let tools: Option<(bool, bool, bool)> = wire::receive(&mut stream)?;
     let mut files = std::collections::BTreeMap::new();
     let mut budget = 1024usize * 1024 * 1024;
@@ -232,6 +230,7 @@ pub fn worker(root: &Path, address: SocketAddr, path: &Path) -> Result<()> {
         },
         owner: inputs::digest(&peer),
     };
+
     remote::serve(&mut stream, &slot)
 }
 

@@ -270,6 +270,9 @@ fn schedule(
             "{}\n{} {} prepare={}ms execute={}ms cleanup={}ms cleanup=verified",
             out.log, node.id, out.status, out.prepare_ms, out.execute_ms, clean
         );
+        if out.status == "cancelled" {
+            return Ok("cancelled");
+        }
         if out.status != "passed" {
             failed.insert(node.id.clone());
             verdict = out.status;
