@@ -23,6 +23,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0015](0015-compiler-qualification.md) | Bind a named runner to its own verified compiler proof | Accepted |
 | [0016](0016-runner-pairing.md) | Pair a foreground worker with a one-use invitation | Accepted |
 | [0017](0017-parallel-standalone.md) | Dispatch independent standalone files across selected runners | Accepted |
+| [0018](0018-corpus-selection.md) | Record and verify exact Rust.js corpus membership | Accepted |
 
 ## Recording a decision
 

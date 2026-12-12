@@ -93,6 +93,8 @@ pub struct Command {
 }
 #[derive(Serialize, Debug, Default)]
 pub struct Node {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<String>,
     pub id: String,
     pub needs: Vec<String>,
     pub commands: Vec<Command>,

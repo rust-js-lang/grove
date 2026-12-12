@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import select
@@ -170,6 +171,7 @@ def check(root, repo, inputs, full, workspace):
             if not workspace:
                 for profile in ["rust-js-types", "rust-js-check"]:
                     assert "qualify again" in cli("run", profile, *named[2:], ok=False)
+                assert "qualify again" in cli("run", "rust-js-cases", "--case", "adapter_drops.rs", *named[2:], ok=False)
                 print("Verified compiler-only capabilities and changed vendor refusal", flush=True)
             if workspace:
                 check_id, = db.execute("select workspace from workers").fetchone()
@@ -182,6 +184,12 @@ def check(root, repo, inputs, full, workspace):
                 assert "Native resolver verified" in connect("run", "rust-js-types", *named[2:])
                 clean()
                 print("Verified workspace qualification and fresh named typecheck", flush=True)
+                report = connect("run", "rust-js-cases", "--shard", "2/1024", *named[2:])
+                expected = json.loads(cli("plan", "rust-js-cases", "--shard", "2/1024"))[0]["cases"]
+                assert f"Verified {len(expected)} corpus cases" in report
+                assert all("(pass) " + name in report for name in expected)
+                clean()
+                print("Verified named corpus shard", expected, flush=True)
             assert "another certificate" in cli(*qualify[:-1], other.with_suffix(".der"), ok=False)
             assert "invalid public DER" in cli(*qualify[:-1], invalid, ok=False)
             assert status == cli("runners")

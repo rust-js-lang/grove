@@ -57,6 +57,12 @@ translation and publication. The macOS/Rust examples describe those targets.
 
 ### Compiler verification
 
+The [corpus profile](adr/0018-corpus-selection.md) resolves named cases
+or one sorted shard against the captured Git archive. Each selection
+builds Rust.js in a workspace guest. The manifest includes every selected
+name. Compare the sorted list of passing cases with the manifest selection.
+A workspace-qualified worker may run the same plan over the link.
+
 The [compiler profile](profiles/rust-js/.grove/workflows/compiler.yml)
 uses [offline tool and source provisioning](adr/0012-offline-compiler.md).
 Run `grove stage rust-js-compiler` at a trusted revision before

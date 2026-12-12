@@ -97,6 +97,35 @@ It verifies a shallow Git snapshot of HEAD inside the guest. It covers a
 subset of Rust.js CI. Browser tests, the rest of the corpus and historical
 comparisons need additional coverage.
 
+## Select Rust.js corpus cases
+
+Use the same staged inputs as `rust-js-check`. Name files from the
+committed test/corpus directory. You can repeat `--case` or take one
+numbered shard of the sorted names. Inspect membership before running.
+
+```sh
+grove stage rust-js-cases
+grove plan rust-js-cases --case adapter_drops.rs --case adapter_size_hints.rs
+grove run rust-js-cases --case adapter_drops.rs --case adapter_size_hints.rs
+grove plan rust-js-cases --shard 1/64
+grove run rust-js-cases --shard 1/64
+```
+
+Case names use ASCII letters, digits, underscores, hyphens and periods,
+begin with a letter, digit or underscore and end in .rs.
+
+The selected names are recorded in the run manifest. The guest builds
+the compiler and runs Rust.js's corpus harness, then compares passing
+filenames against the selection. Missing cases and duplicate choices
+stop before launch. Selection uses committed HEAD, so each shard in a
+series needs the same commit. A single guest has one hour for the
+selection, including setup. Use smaller shards for long runs.
+
+To run a selection on a named worker, append `--runner NAME IP:PORT`.
+The worker needs a workspace proof and the usual worker connection.
+The [selection notes](docs/research/corpus-selection.md) describe
+the targeted coverage. Browser tests and changes outside HEAD are excluded.
+
 ## Try a second runner process
 
 [Pair a fresh worker](docs/runner-link.md#pair-a-fresh-worker) with
@@ -174,6 +203,7 @@ cargo test --locked
 ./build.sh
 python3 -B tests/m1.py
 python3 -B tests/benchmark.py ../rust-js
+python3 -B tests/cases.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs"
 python3 -B tests/pool.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs"
 python3 -B tests/link.py ../rust-js "${GROVE_HOME:-$HOME/.grove-local}/inputs"
 python3 -B tests/compiler.py ../rust-js

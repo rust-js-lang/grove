@@ -1,0 +1,20 @@
+version: 1
+steps:
+  - uses: ./.grove/actions/prepare
+  - tools:
+      rust: {from: rust-toolchain.toml}
+  - run: |
+      git init -q
+      revision=$(cat /revision)
+      git unpack-objects -q </snapshot.pack
+      rm /snapshot.pack
+      echo "$revision" >.git/shallow
+      git update-ref HEAD "$revision"
+      git read-tree HEAD
+      git diff --exit-code HEAD
+      test "$(git rev-parse HEAD)" = "$revision"
+      echo "Verified guest revision $revision"
+  - tools:
+      javascript: {from: bun.lock}
+  - uses: ./.grove/actions/verify-node
+  - run: cargo build --frozen -j6

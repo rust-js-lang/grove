@@ -1,0 +1,21 @@
+version: 1
+jobs:
+  corpus:
+    runs-on: [linux, arm64]
+    timeout-seconds: 3600
+    steps:
+      - uses: ./.grove/actions/build-workspace
+      - run: |
+          export RUST_JS_COMPILER="$PWD/target/debug/rust-js"
+          export RUST_JS_CASES=1/1=/grove/cases
+          test -s /grove/cases
+          cp /grove/cases /grove/expected
+          status=0
+          bun test ./test/corpus.test.ts -t '\.rs$' >/grove/results 2>&1 || status=$?
+          cat /grove/results
+          test "$status" = 0
+          grep -Eq '^ +0 fail$' /grove/results
+          awk '/^\(pass\) / && $2 ~ /[.]rs$/ {print $2}' /grove/results > /grove/passed
+          LC_ALL=C sort /grove/passed > /grove/actual
+          cmp /grove/expected /grove/actual
+          echo "Verified $(wc -l < /grove/actual) corpus cases"

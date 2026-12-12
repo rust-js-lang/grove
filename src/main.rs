@@ -1,4 +1,5 @@
 mod boot;
+mod cases;
 mod compiler;
 mod coordinator;
 mod inputs;
@@ -45,7 +46,7 @@ fn cli() -> Result<()> {
     }
     if matches!(command.as_str(), "" | "--help" | "-h") {
         println!(
-            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
+            "grove dev | stage NAME | plan NAME | run NAME [--listen IP:PORT WORKER.der] | status [ID] | cancel ID | recover [--listen IP:PORT WORKER.der]\ngrove identity > PUBLIC.der | worker IP:PORT [COORDINATOR.der]\ngrove runner add NAME [--workspace] --listen IP:PORT | recover --runner NAME IP:PORT\ngrove qualify NAME [--workspace] --listen IP:PORT WORKER.der | runners | retire NAME\ngrove run PROFILE --runner NAME IP:PORT\ngrove run rust-js-cases (--case NAME.rs ... | --shard INDEX/COUNT) [--runner NAME IP:PORT]\ngrove run rust-js-shards [--local] --pool IP:PORT NAME...\nUse rust-js for the built-in standalone Rust.js profile. Run from a trusted Git repository."
         );
         return Ok(());
     }
@@ -76,12 +77,33 @@ fn cli() -> Result<()> {
     } else {
         (command != "recover").then(|| args.next()).flatten()
     };
+    // Resolve the embedded workflow once. A repository-local workflow
+    // named "cases" must not gain admission to a named worker.
+    let builtin = match arg.as_deref() {
+        Some("rust-js") => Some("check"),
+        Some("rust-js-shards") => Some("shards"),
+        Some("rust-js-compiler") => Some("compiler"),
+        Some("rust-js-types") => Some("types"),
+        Some("rust-js-check") => Some("development"),
+        Some("rust-js-cases") => Some("cases"),
+        _ => None,
+    };
+    let mut cases = cases::Selection::default();
+    if matches!(command.as_str(), "run" | "plan") && builtin == Some("cases") {
+        while let Some(flag) = args.next_if(|s| matches!(s.as_str(), "--case" | "--shard")) {
+            let value = args.next().context("missing selection")?;
+            if flag == "--case" {
+                cases.case(&value)?;
+            } else {
+                cases.shard(&value)?;
+            }
+        }
+    }
     let mut named = None;
     let mut invitation = None;
     let mut pool = None;
-    let with_local = command == "run"
-        && arg.as_deref() == Some("rust-js-shards")
-        && args.next_if(|s| s == "--local").is_some();
+    let with_local =
+        command == "run" && builtin == Some("shards") && args.next_if(|s| s == "--local").is_some();
     ensure!(
         !with_local || args.peek().is_some_and(|s| s == "--pool"),
         "--local requires --pool"
@@ -89,7 +111,7 @@ fn cli() -> Result<()> {
     let listen = if matches!(command.as_str(), "run" | "recover") {
         match args.next().as_deref() {
             None => None,
-            Some("--pool") if command == "run" && arg.as_deref() == Some("rust-js-shards") => {
+            Some("--pool") if command == "run" && builtin == Some("shards") => {
                 let address = args.next().context("missing pool address")?.parse()?;
                 let names: Vec<_> = args.by_ref().collect();
                 let count = names.len() + usize::from(with_local);
@@ -128,18 +150,7 @@ fn cli() -> Result<()> {
         "qualify requires --listen ADDRESS WORKER.der"
     );
     ensure!(
-        command == "recover"
-            || named.is_none()
-            || matches!(
-                arg.as_deref(),
-                Some(
-                    "rust-js"
-                        | "rust-js-shards"
-                        | "rust-js-compiler"
-                        | "rust-js-types"
-                        | "rust-js-check"
-                )
-            ),
+        command == "recover" || named.is_none() || builtin.is_some(),
         "named workers require a built-in Rust.js profile"
     );
     let peer = if command == "worker" {
@@ -149,23 +160,16 @@ fn cli() -> Result<()> {
     };
     ensure!(args.next().is_none(), "unexpected argument");
     let resolve = |slot: Option<&fs::File>| -> Result<_> {
-        let name = arg.as_deref().unwrap_or("check");
-        let profile = matches!(
-            name,
-            "rust-js" | "rust-js-shards" | "rust-js-compiler" | "rust-js-types" | "rust-js-check"
-        );
-        let src = source::Source::capture(profile, slot)?;
-        let graph = plan::compile(
-            &src.files,
-            match name {
-                "rust-js" => "check",
-                "rust-js-shards" => "shards",
-                "rust-js-compiler" => "compiler",
-                "rust-js-types" => "types",
-                "rust-js-check" => "development",
-                _ => name,
-            },
-        )?;
+        let name = builtin.or(arg.as_deref()).unwrap_or("check");
+        let src = source::Source::capture(builtin.is_some(), slot)?;
+        let mut graph = plan::compile(&src.files, name)?;
+        if builtin == Some("cases") && command != "stage" {
+            ensure!(
+                graph.len() == 1 && graph[0].rust && graph[0].javascript,
+                "invalid corpus plan"
+            );
+            graph[0].cases = cases.resolve(&src.tar)?;
+        }
         Ok((src, graph))
     };
     if command == "plan" {
@@ -213,8 +217,8 @@ fn cli() -> Result<()> {
         "run" => {}
         "stage"
             if matches!(
-                arg.as_deref(),
-                Some("rust-js-compiler" | "rust-js-types" | "rust-js-check")
+                builtin,
+                Some("compiler" | "types" | "development" | "cases")
             ) => {}
         _ => anyhow::bail!("invalid invocation, see grove --help"),
     }
@@ -306,7 +310,7 @@ fn cli() -> Result<()> {
             .any(|n| n.javascript)
             .then(|| javascript::bundle(&root, &src))
             .transpose()?;
-        let pack = (arg.as_deref() == Some("rust-js-check"))
+        let pack = matches!(builtin, Some("development" | "cases"))
             .then(|| src.pack(&slot))
             .transpose()?;
         let qualification_inputs = if named.is_some() || qualify.is_some() {
