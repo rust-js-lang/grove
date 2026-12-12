@@ -22,7 +22,10 @@ it once per command and require an exact match to the canonical commit.
 Use HEAD by default. Disable replace objects and lazy fetch throughout
 the shared Git helper. Read the selected archive for the workflow, case
 membership and dependency recipes. Pass its revision to Git packing,
-history and the guest's shallow checkout where applicable.
+history and the guest's shallow checkout where applicable. Anchor archive
+traversal at the root of the discovered Git repository even from a
+subdirectory. Initialize guest Git with the object format corresponding
+to the full ID length before unpacking.
 
 ## Consequences
 

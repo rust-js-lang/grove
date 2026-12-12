@@ -21,3 +21,13 @@ Inspection reads Git blobs. Grove's execution source remains a Git archive
 and obeys archive attributes. The manifest records the archive digest.
 A commit ID alone does not identify an entire runtime environment or
 guarantee that an archive includes files excluded by attributes.
+
+Invoking git archive under test/ produced adapter-catalog.test.ts at
+the archive root. The commit marker stayed unchanged. This also permits
+a nested workflow of the same name to displace a root workflow.
+From test/, specifying the discovered absolute Git directory and
+--work-tree=. on archive produced the same SHA-256 digest as a root
+archive, including when GIT_DIR and GIT_WORK_TREE were relative.
+Unlike changing directories with -C, this leaves relative environment
+paths based at the invocation directory. Object enumeration and packing
+use commit and object IDs. Inventory uses ls-tree --full-tree.

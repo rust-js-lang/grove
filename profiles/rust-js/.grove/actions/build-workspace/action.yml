@@ -4,8 +4,13 @@ steps:
   - tools:
       rust: {from: rust-toolchain.toml}
   - run: |
-      git init -q
       revision=$(cat /revision)
+      case ${#revision} in
+        40) format=sha1 ;;
+        64) format=sha256 ;;
+        *) exit 1 ;;
+      esac
+      git init -q --object-format="$format"
       git unpack-objects -q </snapshot.pack
       rm /snapshot.pack
       echo "$revision" >.git/shallow

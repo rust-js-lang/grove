@@ -61,7 +61,10 @@ grove run rust-js-cases --sha "$revision" --shard 2/1024
 Use trusted revisions only. Branch names, abbreviated IDs and tag objects
 are rejected. Without `--sha`, each command resolves HEAD independently.
 Grove ignores replacement refs, never switches branches and requires
-the selected Git objects locally. Staging can still download dependencies.
+the selected Git objects locally. A subdirectory invocation selects the
+whole repository. A nested repository uses its own Git directory.
+SHA-1 and SHA-256 repositories use 40 and 64 hex digits respectively.
+Staging can still download dependencies.
 Inspection reads raw Git blobs. Execution uses Git archives, including
 archive exclusions, and records the archive digest in the manifest.
 Replaying uses the installed Grove version and current worker grants.

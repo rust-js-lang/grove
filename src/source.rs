@@ -139,7 +139,27 @@ impl Source {
         requested: Option<&str>,
     ) -> Result<Self> {
         let revision = revision(slot, requested)?;
-        let tar = git(slot, &["archive", "--format=tar", &revision], &[])?;
+        // Git archive otherwise strips the caller's directory prefix and
+        // omits siblings. Bind the discovered repository explicitly and
+        // set an empty traversal prefix without changing process cwd.
+        // The archive reads attributes from the commit, not the worktree.
+        let dir = String::from_utf8(git(slot, &["rev-parse", "--absolute-git-dir"], &[])?)?;
+        let dir = dir.strip_suffix('\n').context("missing Git directory")?;
+        ensure!(
+            std::path::Path::new(dir).is_absolute(),
+            "invalid Git directory"
+        );
+        let tar = git(
+            slot,
+            &[
+                &format!("--git-dir={dir}"),
+                "--work-tree=.",
+                "archive",
+                "--format=tar",
+                &revision,
+            ],
+            &[],
+        )?;
         let mut files = Files::new();
         for e in tar::Archive::new(tar.as_slice()).entries()? {
             let mut e = e?;

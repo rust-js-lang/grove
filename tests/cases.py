@@ -54,6 +54,10 @@ def proof(root, repo, inputs, selected, revision=None):
         return nodes[0]["cases"]
 
     assert plan("--shard", "1/1") == current
+    if (repo / "test").is_dir():
+        mac.repo = repo / "test"
+        assert plan("--shard", "1/1") == current
+        mac.repo = repo
     for i in range(7):
         assert plan("--shard", f"{i+1}/7") == current[i::7]
     a, b = current[:2]
@@ -61,7 +65,7 @@ def proof(root, repo, inputs, selected, revision=None):
     for bad in [[], ["--case", "../../x.rs"], ["--case", "nonexistent-grove-test.rs"],
                 ["--case", a, "--case", a], ["--shard", "0/2"], ["--shard", "2/1"],
                 ["--shard", f"1/{len(current)+1}"], ["--case", a, "--shard", "1/2"]]:
-        mac.cli("run", PROFILE, *bad, ok=False)
+        mac.cli("run", PROFILE, *pinned, *bad, ok=False)
         assert mac.row("select count(*) from runs") == (0,)
         mac.clean()
     print("Verified", len(current), "committed names and seven disjoint selections", flush=True)
@@ -88,7 +92,9 @@ if __name__ == "__main__":
     parser.add_argument("repo", type=Path)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--shard")
-    parser.add_argument("--sha")
+    version = parser.add_mutually_exclusive_group()
+    version.add_argument("--sha")
+    version.add_argument("--sha256", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -105,4 +111,21 @@ if __name__ == "__main__":
             repo = clone
             subprocess.run(["git", "replace", args.sha, "HEAD"], cwd=repo, check=True)
             print("Pinned historical commit with local replacement", args.sha, flush=True)
+        if args.sha256:
+            # Re-encode the selected Rust.js tree in an isolated SHA-256 repo.
+            clone = root / "converted"
+            subprocess.run(["git", "init", "-q", "--object-format=sha256", clone], check=True)
+            stream = subprocess.check_output(["git", "--no-replace-objects", "--no-lazy-fetch",
+                                               "fast-export", "--full-tree", "HEAD^!"], cwd=repo)
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "fast-import", "--quiet"],
+                           input=stream, cwd=clone, check=True)
+            del stream
+            refs = subprocess.check_output(["git", "show-ref", "--heads", "--hash"], cwd=clone, text=True)
+            args.sha, = refs.splitlines()
+            assert len(args.sha) == 64
+            subprocess.run(["git", "update-ref", "HEAD", args.sha], cwd=clone, check=True)
+            repo = clone
+            print("Converted Rust.js to SHA-256", args.sha, flush=True)
+        if args.sha:
+            (repo / "test").mkdir(exist_ok=True)
         proof(root, repo, args.inputs.resolve(), selection, args.sha)
