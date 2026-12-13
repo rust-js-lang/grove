@@ -37,6 +37,27 @@ def ordinary(directory, repo, inputs):
     print("Verified malformed manifest and checksum failure cleanup before recovery, clean restart")
 
 
+def finish_session(pid):
+    # This harness created the session and owns the group, including any
+    # descendants with private stdio that outlasted a reaped group leader.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, 0)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                os.killpg(pid, sig)
+            else:
+                raise RuntimeError("reaped session leader PID no longer exclusive")
+            limit = time.monotonic() + 2
+            while time.monotonic() < limit:
+                os.killpg(pid, 0)
+                time.sleep(.02)
+        except ProcessLookupError:
+            return
+    raise RuntimeError("stage session still active")
+
+
 @contextmanager
 def stage_session(mac, repo, leader):
     """Even an interrupted harness must join its separately launched leader."""
@@ -61,15 +82,7 @@ def stage_session(mac, repo, leader):
                         proc.kill()
                     proc.wait(timeout=2)
             if leader:
-                limit = time.monotonic() + 2
-                while True:
-                    try:
-                        os.killpg(proc.pid, 0)
-                    except ProcessLookupError:
-                        break
-                    if time.monotonic() >= limit:
-                        raise RuntimeError("stage session still active")
-                    time.sleep(.02)
+                finish_session(proc.pid)
 
 
 def interrupt(directory, repo, inputs):

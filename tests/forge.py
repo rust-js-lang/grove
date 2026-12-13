@@ -19,6 +19,12 @@ if __name__ == "__main__":
     import json, os, sys
     from pathlib import Path
     assert __debug__ and sys.flags.ignore_environment and sys.dont_write_bytecode
+    paths = [Path(x) for x in sys.argv[1:] if x.startswith("/")]
+    home = Path(os.environ["GROVE_HOME"])
+    fixture = Path(os.environ["GROVE_RUST_JS"])
+    assert home.is_dir() and fixture.is_dir() and paths
+    assert all(x in (home / "inputs", fixture) for x in paths)
+    assert fixture == Path(os.environ["GROVE_TEST_FIXTURE"])
     guard = Path("target/in-use")
     guard.mkdir()
     log = Path("target/calls")

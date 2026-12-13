@@ -29,6 +29,20 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            # A reaped leader can leave Cargo alive with no pipe back
+            # to the harness. Exercise escalation with TERM ignored.
+            script = root / "detached"
+            script.write_text("#!/bin/sh\ntrap '' TERM\nsleep 30 </dev/null >/dev/null 2>&1 &\n")
+            script.chmod(0o700)
+            with stage_session(SimpleNamespace(binary=script, env=os.environ), root, True) as proc:
+                assert proc.wait(timeout=5) == 0
+                os.killpg(proc.pid, 0)
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                print("Verified teardown of redirected child after leader exit")
+            else:
+                raise AssertionError("redirected child survived")
             with subprocess.Popen([sys.executable, "-EB", __file__, directory]) as harness:
                 try:
                     until = time.monotonic() + 5

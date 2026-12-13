@@ -92,7 +92,8 @@ def run(mode, temp):
     shutil.copytree(inputs, home / "inputs")
     inputs = home / "inputs"
     env = dict(os.environ, GROVE_HOME=str(home))
-    env.pop("GROVE_TEST_FIXTURE", None)
+    for key in ("GROVE_TEST_FIXTURE", "GROVE_TEST_REVISION", "GROVE_RUST_JS"):
+        env.pop(key, None)
     if mode == "full":
         print("Rust.js", fixture)
         subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout", "--quiet",
@@ -109,12 +110,14 @@ def run(mode, temp):
         raise RuntimeError("staged inputs were not checked")
     print(validation)
 
+    if repo:
+        env["GROVE_RUST_JS"] = str(repo)
     for name, *args in suites(mode, repo, inputs):
         idle()
         start = time.monotonic()
         command = [sys.executable, "-EBu", f"tests/{name}.py", *args]
         print("Running", *command)
-        with subprocess.Popen(command) as proc:
+        with subprocess.Popen(command, env=env) as proc:
             try:
                 code = proc.wait()
             except KeyboardInterrupt:
