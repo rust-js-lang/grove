@@ -21,7 +21,7 @@
       "timeout_seconds": 900
     },
     {
-      "name": "signed",
+      "name": "build",
       "needs": ["check"],
       "argv": ["./build.sh"],
       "resources": ["cargo", "release"],
@@ -33,8 +33,13 @@
       "timeout_seconds": 90
     },
     {
+      "name": "stage-session",
+      "argv": ["python3", "-EBu", "tests/stage_session.py"],
+      "timeout_seconds": 30
+    },
+    {
       "name": "verify",
-      "needs": ["signed", "publication"],
+      "needs": ["build", "publication", "stage-session"],
       "argv": ["python3", "-EBu", "tests/local.py", "verify"],
       "resources": ["release"],
       "timeout_seconds": 120
@@ -43,7 +48,8 @@
       "name": "vm",
       "needs": ["verify"],
       "argv": ["python3", "-EBu", "tests/local.py", "vm"],
-      "resources": ["release", "vm"],
+      "resources": ["release", "vm", "cargo"],
+      "grace_seconds": 45,
       "timeout_seconds": 600
     },
     {
@@ -51,6 +57,7 @@
       "needs": ["verify"],
       "argv": ["python3", "-EBu", "tests/local.py", "full"],
       "resources": ["release", "vm", "cargo"],
+      "grace_seconds": 45,
       "timeout_seconds": 14400
     }
   ]

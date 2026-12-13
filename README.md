@@ -357,8 +357,8 @@ first. Install from a sibling Forge checkout with
 | `forge plan . full` | Show task order without running commands |
 | `forge check .` | Format, lint and unit tests, matching the direct Mac CI commands |
 | `forge watch .` | Repeat check on edits, with provisional results |
-| `forge task . signed` | Check, compile for the native Mac and sign |
-| `forge verify .` | Signed build, local publication simulation and CLI inspection |
+| `forge build .` | Check, compile for the native Mac and sign |
+| `forge verify .` | Signed build, local publication simulation, interruption test and CLI inspection |
 | `forge task . vm` | Verify plus the M1 guest, fault and recovery suite |
 | `forge verify . --full` | Verify and M1 plus the integration suites in [local.py](tests/local.py), including single-guest and pooled corpus runs |
 
@@ -370,7 +370,7 @@ From that checkout first run `grove stage rust-js-compiler` and
 `grove stage rust-js-check` with the same `GROVE_HOME`. The harness
 validates a disposable copy of staged inputs and refuses missing or corrupt
 files. The full suite exercises real provisioning and can access the network.
-Allow up to four hours. It uses loopback workers. Hosted Actions and
+Forge allows 45 seconds for VM task shutdown on interruption. Allow up to four hours for the full run. It uses loopback workers. Hosted Actions and
 physical machines are separate checks.
 
 Read `forge json .` for task exits and log paths. Logs include the signed
@@ -378,6 +378,12 @@ binary digest, fixture revision for full runs and suite timings.
 Interrupted runs require checking helper processes and temporary homes
 before retrying, especially after forced termination. The direct commands
 above remain available without Forge.
+
+To test just the orchestration, run
+`python3 -EBu tests/forge.py ../forge/target/release/forge ../rust-js "${GROVE_HOME:-$HOME/.grove-local}"`.
+It runs the real graph and input validation in a temporary clone with
+recording substitutes for the long suites. It checks ordering, early and
+late failure propagation and cleanup. Its results cover routing only.
 
 ## Project guide
 

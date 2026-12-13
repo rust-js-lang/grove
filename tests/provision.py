@@ -1,4 +1,5 @@
 """Exercise SIGKILL between Cargo startup and publishing the vendor bundle."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import signal
@@ -36,14 +37,46 @@ def ordinary(directory, repo, inputs):
     print("Verified malformed manifest and checksum failure cleanup before recovery, clean restart")
 
 
+@contextmanager
+def stage_session(mac, repo, leader):
+    """Even an interrupted harness must join its separately launched leader."""
+    with subprocess.Popen([mac.binary, "stage", "rust-js-compiler"], cwd=repo,
+                          env=mac.env, start_new_session=leader,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=4)
+                except subprocess.TimeoutExpired:
+                    if leader:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        proc.kill()
+                    proc.wait(timeout=2)
+            if leader:
+                limit = time.monotonic() + 2
+                while True:
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except ProcessLookupError:
+                        break
+                    if time.monotonic() >= limit:
+                        raise RuntimeError("stage session still active")
+                    time.sleep(.02)
+
+
 def interrupt(directory, repo, inputs):
     mac = Mac(directory, repo, inputs)
     for leader in (False, True):
         for sig in (signal.SIGINT, signal.SIGTERM):
-            with subprocess.Popen([mac.binary, "stage", "rust-js-compiler"], cwd=repo,
-                                  env=mac.env, start_new_session=leader,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True) as proc:
+            with stage_session(mac, repo, leader) as proc:
                 until = time.monotonic() + 30
                 while not list(mac.home.glob("provision-*/bin/*")):
                     assert proc.poll() is None and time.monotonic() < until

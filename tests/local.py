@@ -76,22 +76,24 @@ def run(mode, temp):
     if mode == "verify":
         return
 
-    idle()
     home = Path(os.environ.get("GROVE_HOME", Path.home() / ".grove-local")).resolve()
     inputs = home / "inputs"
     if not inputs.is_dir():
         raise RuntimeError(f"missing {inputs}, run grove dev or stage explicitly")
+    if mode == "full":
+        repo = Path(os.environ.get("GROVE_RUST_JS", ROOT.parent / "rust-js")).resolve()
+        fixture = revision(repo)
+        if fixture != "a2ccd87cbf9e6fe7a0df36c410ca933eabe9352b":
+            raise RuntimeError("full verification requires the hosted Rust.js fixture a2ccd87")
+    else:
+        repo = None
     home = temp / "staged"
     # Never give the test suites a writable path to the installation.
     shutil.copytree(inputs, home / "inputs")
     inputs = home / "inputs"
     env = dict(os.environ, GROVE_HOME=str(home))
     env.pop("GROVE_TEST_FIXTURE", None)
-    repo = Path(os.environ.get("GROVE_RUST_JS", ROOT.parent / "rust-js")).resolve()
     if mode == "full":
-        fixture = revision(repo)
-        if fixture != "a2ccd87cbf9e6fe7a0df36c410ca933eabe9352b":
-            raise RuntimeError("full verification requires the hosted Rust.js fixture a2ccd87")
         print("Rust.js", fixture)
         subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout", "--quiet",
                         repo, temp / "rust-js"], check=True)
@@ -119,6 +121,7 @@ def run(mode, temp):
                 # Forge signals the whole group. Let the harness unwind its
                 # temporary homes and any separately owned child sessions.
                 proc.wait()
+                idle()
                 raise
         print(name, "exit", code, "seconds", round(time.monotonic() - start, 2))
         idle()
