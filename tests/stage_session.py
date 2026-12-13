@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from provision import stage_session
+from provision import stage_session, finish_session
 
 
 def exercise(root):
@@ -28,6 +28,18 @@ if __name__ == "__main__":
         except KeyboardInterrupt:
             sys.exit(130)
     else:
+        with patch("os.killpg", side_effect=[PermissionError(), ProcessLookupError()]) as probe:
+            assert not finish_session(123)
+            assert probe.call_count == 2
+        with patch("os.killpg", side_effect=PermissionError()) as probe, \
+                patch("time.monotonic", side_effect=[0, 3]):
+            try:
+                finish_session(123)
+            except PermissionError:
+                probe.assert_called_once_with(123, 0)
+            else:
+                raise AssertionError("uncertain group exit accepted")
+        print("Verified transient and persistent permission errors on group probes")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # A reaped leader can leave Cargo alive with no pipe back

@@ -37,26 +37,43 @@ def ordinary(directory, repo, inputs):
     print("Verified malformed manifest and checksum failure cleanup before recovery, clean restart")
 
 
+def group_present(pid, deadline):
+    # Darwin can report EPERM while the last group member exits.
+    # Require ESRCH for absence, and never signal on an uncertain probe.
+    while True:
+        try:
+            os.killpg(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.02)
+
+
 def finish_session(pid):
     # This harness created the session and owns the group, including any
     # descendants with private stdio that outlasted a reaped group leader.
     intervened = False
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(pid, 0)
-            intervened = True
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                os.killpg(pid, sig)
-            else:
-                raise RuntimeError("reaped session leader PID no longer exclusive")
-            limit = time.monotonic() + 2
-            while time.monotonic() < limit:
-                os.killpg(pid, 0)
-                time.sleep(.02)
-        except ProcessLookupError:
+        if not group_present(pid, time.monotonic() + 2):
             return intervened
+        intervened = True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            try:
+                os.killpg(pid, sig)
+            except ProcessLookupError:
+                return intervened
+        else:
+            raise RuntimeError("reaped session leader PID no longer exclusive")
+        limit = time.monotonic() + 2
+        while time.monotonic() < limit:
+            if not group_present(pid, limit):
+                return intervened
+            time.sleep(.02)
     raise RuntimeError("stage session still active")
 
 
