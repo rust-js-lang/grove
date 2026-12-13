@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from provision import stage_session
 
@@ -34,15 +35,36 @@ if __name__ == "__main__":
             script = root / "detached"
             script.write_text("#!/bin/sh\ntrap '' TERM\nsleep 30 </dev/null >/dev/null 2>&1 &\n")
             script.chmod(0o700)
-            with stage_session(SimpleNamespace(binary=script, env=os.environ), root, True) as proc:
-                assert proc.wait(timeout=5) == 0
-                os.killpg(proc.pid, 0)
-            try:
-                os.killpg(proc.pid, 0)
-            except ProcessLookupError:
-                print("Verified teardown of redirected child after leader exit")
-            else:
-                raise AssertionError("redirected child survived")
+            for cancel in (False, True):
+                send = os.killpg
+                observed = []
+
+                def deliver(pid, sig):
+                    send(pid, sig)
+                    if sig:
+                        observed.append(sig)
+                    if cancel and sig == signal.SIGTERM:
+                        signal.raise_signal(signal.SIGINT)
+
+                try:
+                    with patch("os.killpg", deliver):
+                        mac = SimpleNamespace(binary=script, env=os.environ)
+                        with stage_session(mac, root, True) as proc:
+                            assert proc.wait(timeout=5) == 0
+                            os.killpg(proc.pid, 0)
+                except KeyboardInterrupt:
+                    assert cancel
+                except AssertionError as exc:
+                    assert not cancel and "required harness cleanup" in str(exc)
+                else:
+                    raise AssertionError("harness concealed a surviving child")
+                assert observed == [signal.SIGTERM, signal.SIGKILL], observed
+                try:
+                    os.killpg(proc.pid, 0)
+                except ProcessLookupError:
+                    print("Verified redirected child reaped and failure propagated, cancel", cancel)
+                else:
+                    raise AssertionError("redirected child survived")
             with subprocess.Popen([sys.executable, "-EB", __file__, directory]) as harness:
                 try:
                     until = time.monotonic() + 5

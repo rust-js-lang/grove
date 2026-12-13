@@ -40,9 +40,11 @@ def ordinary(directory, repo, inputs):
 def finish_session(pid):
     # This harness created the session and owns the group, including any
     # descendants with private stdio that outlasted a reaped group leader.
+    intervened = False
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(pid, 0)
+            intervened = True
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
@@ -54,35 +56,58 @@ def finish_session(pid):
                 os.killpg(pid, 0)
                 time.sleep(.02)
         except ProcessLookupError:
-            return
+            return intervened
     raise RuntimeError("stage session still active")
 
 
 @contextmanager
 def stage_session(mac, repo, leader):
-    """Even an interrupted harness must join its separately launched leader."""
-    with subprocess.Popen([mac.binary, "stage", "rust-js-compiler"], cwd=repo,
-                          env=mac.env, start_new_session=leader,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True) as proc:
-        try:
-            yield proc
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.communicate(timeout=4)
-                except subprocess.TimeoutExpired:
-                    if leader:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    else:
-                        proc.kill()
-                    proc.wait(timeout=2)
-            if leader:
-                finish_session(proc.pid)
+    """Defer harness cancellation across child creation and teardown."""
+    pending = False
+    running = False
+
+    def cancel(*_):
+        nonlocal pending
+        pending = True
+        if running:
+            raise KeyboardInterrupt
+
+    previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with subprocess.Popen([mac.binary, "stage", "rust-js-compiler"], cwd=repo,
+                              env=mac.env, start_new_session=leader,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True) as proc:
+            try:
+                running = True
+                if pending:
+                    raise KeyboardInterrupt
+                yield proc
+            finally:
+                running = False
+                intervened = proc.poll() is None
+                if intervened:
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        if leader:
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        else:
+                            proc.kill()
+                        proc.wait(timeout=2)
+                if leader and finish_session(proc.pid):
+                    intervened = True
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if pending:
+        raise KeyboardInterrupt
+    if intervened:
+        raise AssertionError("provisioning required harness cleanup")
 
 
 def interrupt(directory, repo, inputs):
@@ -99,13 +124,13 @@ def interrupt(directory, repo, inputs):
                 proc.send_signal(sig)
                 log = proc.communicate(timeout=12)[0]
                 assert proc.returncode and "provisioning interrupted" in log, log
-            mac.clean()
-            try:
-                os.killpg(group, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                raise AssertionError("surviving provisioning process group")
+                mac.clean()
+                try:
+                    os.killpg(group, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise AssertionError("surviving provisioning process group")
             assert "cleanup=verified" in mac.cli("dev")
             mac.clean()
             print("Clean interruption", sig.name, "leader", leader, flush=True)
