@@ -2,6 +2,8 @@ mod boot;
 mod cases;
 mod compiler;
 mod coordinator;
+#[cfg(test)]
+mod hosted;
 mod inputs;
 mod inspect;
 mod javascript;

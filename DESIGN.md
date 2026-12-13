@@ -61,6 +61,14 @@ requests cancellation. The sections below include future capabilities such
 as other toolchains, managed runner pools, scheduling, automatic triggers, GitHub
 translation and publication. The macOS/Rust examples describe those targets.
 
+### Hosted integration
+
+The [public GitHub workflow](adr/0025-hosted-verification.md) runs a
+fixed Rust.js fixture directly on hosted Linux ARM64. The Mac verifier
+independently derives four partitions from the pinned archive and checks
+each transcript. Hosted checks issue no Grove leases or qualifications.
+Real VM and link tests remain on trusted Apple hardware.
+
 ### Compiler verification
 
 The [corpus profile](adr/0018-corpus-selection.md) resolves named cases

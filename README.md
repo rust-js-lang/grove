@@ -15,7 +15,7 @@ ad-hoc sign the executable with the virtualization entitlement. A plain
 ```sh
 ./build.sh
 export PATH="$PWD/target/release:$PATH"
-cd /Users/tunguyen/workspace/rust-js
+cd ../rust-js
 grove dev
 grove plan rust-js
 grove run rust-js
@@ -357,3 +357,26 @@ Persistent worker services, Git hosting and publication are future milestones.
 Run `sh tests/publication.sh` to simulate two weeks of Git publication using
 disposable local repositories. The experiment covers private refs, a moving
 local main and conflicting public writes.
+
+## GitHub Actions
+
+Pushes to main and pull requests run the Mac unit tests and a focused
+Linux ARM64 smoke test. To run the complete hosted corpus integration,
+choose **Actions → Grove → Run workflow** on main or use
+
+```sh
+gh workflow run grove.yml --ref main
+```
+
+Four Linux ARM64 jobs independently build the locked public Rust.js
+revision in the workflow and each run one quarter of the corpus. Two additional
+jobs run workspace checks, compare native and JavaScript output, and
+exercise 592 compiler tests across six files. A Mac
+job checks the transcripts against Grove's plan. All jobs and the
+verifier must pass. Receipt artifacts expire after one day. See the
+[hosted verification notes](docs/research/hosted-verification.md) for
+the boundary between these checks and the local disposable VM tests.
+
+## License
+
+[MIT](LICENSE)
