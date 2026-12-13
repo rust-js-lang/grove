@@ -311,7 +311,11 @@ by optional `--with-controls` before `--parts`.
 
 Each owner builds in a fresh guest and returns its own receipt. A remote
 worker exits after that receipt even if another part is still running.
-Inspect and recover missing receipts as for the focused jobs above.
+The controller saves final receipts once all owners have returned.
+If it crashes during that interval, even an owner that already exited
+may need to reconnect for recovery. Keep each worker home and executable
+available until the controller confirms cleanup. Inspect and recover
+missing receipts as for the focused jobs above.
 Omit the pool for a serial replay of the same plan.
 
 Allow six virtual CPUs and 14 GiB per large guest. Use one owner per Mac.

@@ -177,18 +177,21 @@ def check(root, repo, inputs, full, workspace, pool=False):
             def changed_bundle(directory, profile, *selection, placement=None):
                 # Preserve the lookup key but replace the archived content and
                 # trailer together, so the qualification digest must catch it.
-                original = root / "staged"
-                directory.rename(original)
-                directory.mkdir()
-                try:
-                    data = b"changed"
-                    digest = hashlib.sha256(data).hexdigest().encode()
-                    for archive in original.glob("*.bundle"):
-                        (directory / archive.name).write_bytes(data + archive.stem.encode() + digest)
-                    assert "qualify again" in cli("run", profile, *selection, *(placement or named[2:]), ok=False)
-                finally:
-                    shutil.rmtree(directory)
-                    original.rename(directory)
+                # Leave all pinned tool files available for local pool admission.
+                with tempfile.TemporaryDirectory(dir=root) as original:
+                    archives = list(directory.glob("*.bundle"))
+                    assert archives
+                    try:
+                        data = b"changed"
+                        digest = hashlib.sha256(data).hexdigest().encode()
+                        for archive in archives:
+                            archive.rename(Path(original) / archive.name)
+                            archive.write_bytes(data + archive.stem.encode() + digest)
+                        error = cli("run", profile, *selection, *(placement or named[2:]), ok=False)
+                        assert "qualify again" in error and "Listening on" not in error, error
+                    finally:
+                        for archive in Path(original).glob("*.bundle"):
+                            archive.replace(directory / archive.name)
 
             chosen = ["test/architecture-formatting.test.ts", "test/runtime-option-identities.test.ts"]
             test_args = select_args(chosen)
