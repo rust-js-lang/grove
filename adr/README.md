@@ -32,6 +32,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0024](0024-corpus-pool.md) | Divide a corpus selection among workspace runners | Accepted |
 | [0025](0025-hosted-verification.md) | Test Grove against public Rust.js on hosted runners | Accepted |
 | [0026](0026-grove-and-forge.md) | Keep Grove and Forge independently usable | Accepted |
+| [0027](0027-host-budget.md) | Schedule host checks with CPU and RAM reservations | Accepted |
 
 ## Recording a decision
 

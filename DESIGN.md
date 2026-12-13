@@ -36,6 +36,8 @@ For Grove development, Forge runs the repository's [local build graph](forge.jso
 Grove owns the signed CLI, staged input checks, loopback integration tests
 and guest teardown. Host task logs and guest execution receipts have separate
 scopes. The hosted workflow runs Cargo directly and checks for command drift.
+The [host budget](adr/0027-host-budget.md) limits which tasks Forge admits
+together. Grove still owns every guest slot and cleanup decision.
 
 ## M1 implementation
 

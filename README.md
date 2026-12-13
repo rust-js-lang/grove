@@ -349,7 +349,8 @@ Persistent worker services, Git hosting and publication are future milestones.
 
 [Forge](https://github.com/rust-js-lang/forge) runs the tracked
 [task graph](forge.json) with your host permissions. Review the commands
-first. Install from a sibling Forge checkout with
+first. This graph requires Forge with version 2 manifest support.
+Install or update from a sibling Forge checkout with
 `cargo install --locked --path ../forge`. Choose one scope from Grove's root.
 
 | Command | Coverage |
@@ -361,6 +362,17 @@ first. Install from a sibling Forge checkout with
 | `forge verify .` | Signed build, local publication simulation, interruption test and CLI inspection |
 | `forge task . vm` | Verify plus the M1 guest, fault and recovery suite |
 | `forge verify . --full` | Verify and M1 plus the integration suites in [local.py](tests/local.py), including single-guest and pooled corpus runs |
+
+Use `forge plan . verify --resources` to inspect host capacity, estimated
+reservations and effective Cargo jobs. Forge admits up to four tasks in
+a 12 CPU, 24 GiB project budget, reduced on smaller hosts. The three
+host Cargo tasks share an exclusive resource and use at most ten build
+jobs by default. A lower positive `CARGO_BUILD_JOBS` is respected.
+Full verification reserves eight CPUs for the four-small-guest pool
+and 16 GiB for the compiler guest plus supporting processes. Hosts below
+that budget can still select smaller checks. Allow additional headroom.
+These reservations guide scheduling. Grove independently controls VM
+size and lifetime. Large guests remain serialized within a Mac account.
 
 Verification and VM scopes require a clean checkout. Use Python 3.9+
 and reserve the Mac for VM checks. Run `grove dev` first for VM inputs.

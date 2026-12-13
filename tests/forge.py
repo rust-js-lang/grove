@@ -52,12 +52,20 @@ def test(root, tool, repo, home):
             "-qam", "Synthetic suite recorders for routing only")
     assert json.loads(command(tool, "plan", ".", "full")) == [
         "format", "lint", "check", "build", "publication", "stage-session", "verify", "full"]
+    schedule = json.loads(command(tool, "plan", ".", "full", "--resources"))
+    assert schedule["effective"]["cpus"] <= 12
+    assert schedule["effective"]["memory_mib"] <= 24576
+    assert schedule["reservations"]["full"] == {"cpus": 8, "memory_mib": 16384}
+    assert set(schedule["cargo_jobs"]) == {"build", "lint", "check"}
+    assert all(0 < n <= min(10, schedule["effective"]["cpus"])
+               for n in schedule["cargo_jobs"].values())
     calls = root / "target/calls"
     for fail in (4, 15, 0):
         env = dict(os.environ, GROVE_RUST_JS=str(repo), GROVE_HOME=str(home),
                    PYTHONOPTIMIZE="1", FAIL_AT=str(fail))
         result = subprocess.run([tool, "verify", ".", "--full"], cwd=root, env=env)
         record = json.loads(command(tool, "json", "."))
+        assert record["schedule"] == schedule
         final = record["profile"]["spans"][-1]
         assert final["part"] == "full"
         if not calls.exists():

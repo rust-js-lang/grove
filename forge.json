@@ -1,20 +1,26 @@
 {
-  "version": 1,
-  "jobs": 2,
+  "version": 2,
+  "jobs": 4,
+  "budget": {"cpus": 12, "memory_mib": 24576},
   "tasks": [
     {
       "name": "format",
+      "reserve": {"cpus": 1, "memory_mib": 512},
       "argv": ["cargo", "fmt", "--check"],
       "timeout_seconds": 60
     },
     {
       "name": "lint",
+      "reserve": {"cpus": 10, "memory_mib": 6144},
+      "cargo_jobs": true,
       "argv": ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
       "resources": ["cargo"],
       "timeout_seconds": 900
     },
     {
       "name": "check",
+      "reserve": {"cpus": 10, "memory_mib": 8192},
+      "cargo_jobs": true,
       "needs": ["format", "lint"],
       "argv": ["cargo", "test", "--locked"],
       "resources": ["cargo"],
@@ -22,6 +28,8 @@
     },
     {
       "name": "build",
+      "reserve": {"cpus": 10, "memory_mib": 8192},
+      "cargo_jobs": true,
       "needs": ["check"],
       "argv": ["./build.sh"],
       "resources": ["cargo", "release"],
@@ -29,16 +37,19 @@
     },
     {
       "name": "publication",
+      "reserve": {"cpus": 1, "memory_mib": 256},
       "argv": ["sh", "tests/publication.sh"],
       "timeout_seconds": 90
     },
     {
       "name": "stage-session",
+      "reserve": {"cpus": 1, "memory_mib": 256},
       "argv": ["python3", "-EBu", "tests/stage_session.py"],
       "timeout_seconds": 30
     },
     {
       "name": "verify",
+      "reserve": {"cpus": 1, "memory_mib": 512},
       "needs": ["build", "publication", "stage-session"],
       "argv": ["python3", "-EBu", "tests/local.py", "verify"],
       "resources": ["release"],
@@ -46,6 +57,7 @@
     },
     {
       "name": "vm",
+      "reserve": {"cpus": 2, "memory_mib": 4096},
       "needs": ["verify"],
       "argv": ["python3", "-EBu", "tests/local.py", "vm"],
       "resources": ["release", "vm", "cargo"],
@@ -54,6 +66,7 @@
     },
     {
       "name": "full",
+      "reserve": {"cpus": 8, "memory_mib": 16384},
       "needs": ["verify"],
       "argv": ["python3", "-EBu", "tests/local.py", "full"],
       "resources": ["release", "vm", "cargo"],
