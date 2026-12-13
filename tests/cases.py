@@ -88,12 +88,13 @@ def changed_control(mac, root, revision):
     assert cases(mac.verify("passed"))
 
 
-def proof(root, repo, inputs, selected, revision=None, serial=False):
+def proof(root, repo, inputs, selected, revision=None, serial=False, staged=False):
     mac = Mac(root, repo, inputs)
     before = snapshot(mac)
     revision = revision or before[0]
     pinned = ["--sha", revision]
-    mac.cli("stage", PROFILE, *pinned)
+    if not staged:
+        mac.cli("stage", PROFILE, *pinned)
     mac.clean()
     assert "named workers require" in mac.cli("run", "cases", "--runner", "worker", "127.0.0.1:0", ok=False)
     entries = mac.git("--no-replace-objects", "ls-tree", "-z", "--name-only",
@@ -213,6 +214,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", type=Path)
     parser.add_argument("inputs", type=Path)
+    parser.add_argument("--staged", action="store_true", help="require existing staged inputs")
     parser.add_argument("--serial", action="store_true")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--shard")
@@ -258,4 +260,4 @@ if __name__ == "__main__":
             print("Converted Rust.js to SHA-256", args.sha, flush=True)
         if args.sha:
             (repo / "test").mkdir(exist_ok=True)
-        proof(root, repo, args.inputs.resolve(), selection, args.sha, args.serial)
+        proof(root, repo, args.inputs.resolve(), selection, args.sha, args.serial, args.staged)

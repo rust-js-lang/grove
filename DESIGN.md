@@ -14,6 +14,29 @@ GitHub receives approved snapshots after verification. A developer should
 be able to try Grove on an existing GitHub project without rewriting its CI
 or changing where they push.
 
+## Product vision
+
+**Grove is a self-hosted replacement for GitHub. Forge is an independent
+build tool.** A team should be able to host a project, review changes,
+run CI and publish releases entirely in Grove. Teams can adopt Grove CI
+first while keeping their repository on GitHub.
+
+Grove's platform roadmap includes Git hosting, access control, a web
+interface for browsing code and history, pull requests, reviews, merge
+policies, issues, project tracking, CI/CD, artifacts and releases.
+GitHub migration and optional public mirroring support teams that use
+both platforms. The [delivery order](#delivery-order) starts with
+execution and verification for Rust.js.
+
+Forge accelerates builds and tests. Developers can use it locally,
+in GitHub Actions, in Grove workflows or with another CI provider.
+Neither product requires the other. See [ADR 0026](adr/0026-grove-and-forge.md).
+
+For Grove development, Forge runs the repository's [local build graph](forge.json).
+Grove owns the signed CLI, staged input checks, loopback integration tests
+and guest teardown. Host task logs and guest execution receipts have separate
+scopes. The hosted workflow runs Cargo directly and checks for command drift.
+
 ## M1 implementation
 
 The local [coordinator](adr/0010-local-coordination.md) activates on demand.
@@ -135,6 +158,7 @@ terminal result and verified teardown can establish a pass.
 
 ## Contents
 
+- [Product vision](#product-vision) and [ownership](#ownership)
 - [One Mac first](#one-mac-first)
 - [System architecture](#system-architecture) and [placement](#placement)
 - [Development loop](#the-development-loop)
@@ -216,11 +240,21 @@ flowchart TB
 
 ### Ownership
 
-Build Grove from the ground up. Takt, Forge, fofa, fleetd, Agent Hub and
-the existing pool are references for studying behavior and measuring results.
-Implement the workflows independently. No copied implementations, wrappers,
-shared databases, inventory imports or required services from those tools.
-A clean mini must be able to join without a checkout of mac-cluster.
+Grove schedules **jobs across runners**. A project's build tool schedules
+**work within a job**. For example, Grove can assign a corpus partition
+to a fresh guest. Forge can use timing history to balance its cases
+across the CPUs allocated to that guest. Grove checks the results against
+the original assignment and verifies teardown before recording a pass.
+
+Projects choose their tools through workflow steps. Forge is an optional
+choice for Rust.js alongside direct Cargo and Bun commands. Other projects
+can use tools such as Make or Bazel. A workflow that explicitly requests
+Forge must declare it as a tool input. Installing Grove or enrolling a
+runner requires no Forge installation, shared database or fleet inventory.
+
+Takt, fofa, fleetd, Agent Hub and the existing pool remain references
+for studying behavior and measuring results. A clean mini must be able
+to join without a checkout of mac-cluster.
 
 Use ordinary foundations such as Git, SSH, TLS libraries, SQLite and macOS
 launchd. Keep Rust.js's compiler, tests and expected behavior in Rust.js.
@@ -567,7 +601,10 @@ must be an explicit pin change visible in review.
 - **Grove partitions the work.** Take the case list from Rust.js at the
   pinned revision. Use deterministic assignments and preserve the project's
   required controls. Never dispatch unreviewed code to trusted runners.
-
+- **Forge can accelerate a job.** It may propose affected tests, reuse
+  validated build outputs and balance work within the assigned resources.
+  The project's check policy determines required coverage. A cache hit
+  or timing record alone cannot satisfy a required check.
 - **Grove owns the result.** Record a versioned mapping of every required
   workflow job to an equivalent cluster check. Include formatting, Clippy,
   Cargo, generated std, Bun, browser, Vite, native-vs-JS corpus, mutations,

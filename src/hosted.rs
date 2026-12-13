@@ -93,3 +93,33 @@ fn corpus_receipts() -> Result<()> {
     println!("Hosted corpus verified for {fixture} with {total} titles");
     Ok(())
 }
+
+#[test]
+fn forge_check_matches_direct_ci() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../forge.json")).unwrap();
+    let tasks = manifest["tasks"].as_array().unwrap();
+    let task = |name: &str| tasks.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(
+        task("check")["needs"],
+        serde_json::json!(["format", "lint"])
+    );
+    let local: Vec<_> = ["format", "lint", "check"]
+        .iter()
+        .map(|id| {
+            task(id)["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let direct: Vec<_> = include_str!("../.github/workflows/grove.yml")
+        .lines()
+        .take_while(|line| *line != "  linux:")
+        .filter_map(|line| line.trim().strip_prefix("- run: cargo +stable "))
+        .map(|args| format!("cargo {args}"))
+        .collect();
+    assert_eq!(local, direct);
+}

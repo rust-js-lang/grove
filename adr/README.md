@@ -31,6 +31,7 @@ means adopted in the design. Implementation status is tracked separately.
 | [0023](0023-gnu-native.md) | Use ARM64 GNU Linux for native corpus comparisons | Accepted |
 | [0024](0024-corpus-pool.md) | Divide a corpus selection among workspace runners | Accepted |
 | [0025](0025-hosted-verification.md) | Test Grove against public Rust.js on hosted runners | Accepted |
+| [0026](0026-grove-and-forge.md) | Keep Grove and Forge independently usable | Accepted |
 
 ## Recording a decision
 

@@ -345,6 +345,40 @@ They copy the binary into temporary installations. See the
 [Mac validation report](docs/m1.md) for offline commands and timings.
 Persistent worker services, Git hosting and publication are future milestones.
 
+### Optional Forge commands
+
+[Forge](https://github.com/rust-js-lang/forge) runs the tracked
+[task graph](forge.json) with your host permissions. Review the commands
+first. Install from a sibling Forge checkout with
+`cargo install --locked --path ../forge`. Choose one scope from Grove's root.
+
+| Command | Coverage |
+|---|---|
+| `forge plan . full` | Show task order without running commands |
+| `forge check .` | Format, lint and unit tests, matching the direct Mac CI commands |
+| `forge watch .` | Repeat check on edits, with provisional results |
+| `forge task . signed` | Check, compile for the native Mac and sign |
+| `forge verify .` | Signed build, local publication simulation and CLI inspection |
+| `forge task . vm` | Verify plus the M1 guest, fault and recovery suite |
+| `forge verify . --full` | Verify and M1 plus the integration suites in [local.py](tests/local.py), including single-guest and pooled corpus runs |
+
+Verification and VM scopes require a clean checkout. Use Python 3.9+
+and reserve the Mac for VM checks. Run `grove dev` first for VM inputs.
+For full verification, point `GROVE_RUST_JS` at a clean Rust.js checkout
+(default `../rust-js`) at `a2ccd87cbf9e6fe7a0df36c410ca933eabe9352b`.
+From that checkout first run `grove stage rust-js-compiler` and
+`grove stage rust-js-check` with the same `GROVE_HOME`. The harness
+validates a disposable copy of staged inputs and refuses missing or corrupt
+files. The full suite exercises real provisioning and can access the network.
+Allow up to four hours. It uses loopback workers. Hosted Actions and
+physical machines are separate checks.
+
+Read `forge json .` for task exits and log paths. Logs include the signed
+binary digest, fixture revision for full runs and suite timings.
+Interrupted runs require checking helper processes and temporary homes
+before retrying, especially after forced termination. The direct commands
+above remain available without Forge.
+
 ## Project guide
 
 - [DESIGN.md](DESIGN.md) is the current design for the entire project.

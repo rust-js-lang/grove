@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const NODE: &str = include_str!("node-inputs.txt");
-const BUN: &str = "88c398ee13212e8b189119a2bddc7d240ae4f1252c1d0ae2ac1fd44c921fdcb1 https://registry.npmjs.org/@oven/bun-darwin-aarch64/-/bun-darwin-aarch64-1.4.5.tgz";
+pub(crate) const BUN: &str = "88c398ee13212e8b189119a2bddc7d240ae4f1252c1d0ae2ac1fd44c921fdcb1 https://registry.npmjs.org/@oven/bun-darwin-aarch64/-/bun-darwin-aarch64-1.4.5.tgz";
 
 const INSTALL: &[&str] = &[
     "install",

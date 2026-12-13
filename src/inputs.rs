@@ -149,3 +149,38 @@ pub fn bundle(dir: &Path, key: &str, name: &str, hint: &str) -> Result<Vec<u8>> 
     bytes.truncate(len);
     Ok(bytes)
 }
+
+// An offline preflight for the local Mac integration harness. Run alone
+// because source capture resolves the fixture repository relative to cwd.
+#[test]
+#[ignore = "requires a staged Mac installation"]
+fn staged_installation() -> Result<()> {
+    use crate::{compiler, javascript, source::Source};
+    let root = std::path::PathBuf::from(std::env::var("GROVE_HOME")?).canonicalize()?;
+    let dir = root.join("inputs");
+    let store = Store::Disk(dir.clone());
+    for (name, _, _) in INPUTS {
+        read(&store, name)?;
+    }
+    if let Ok(fixture) = std::env::var("GROVE_TEST_FIXTURE") {
+        std::env::set_current_dir(fixture)?;
+        let src = Source::capture(true, None, Some(&std::env::var("GROVE_TEST_REVISION")?))?;
+        for (subdir, pins) in [
+            ("rust", compiler::GUEST),
+            ("rust", include_str!("vendor-inputs.txt")),
+            ("js", javascript::NODE),
+            ("js", javascript::BUN),
+        ] {
+            for (name, hash, _) in compiler::pins(pins) {
+                ensure!(
+                    digest(&fs::read(dir.join(subdir).join(name))?) == hash,
+                    "invalid staged {name}"
+                );
+            }
+        }
+        println!("Cargo {}", digest(&compiler::bundle(&root, &src)?));
+        println!("JavaScript {}", digest(&javascript::bundle(&root, &src)?));
+    }
+    println!("Verified staged installation");
+    Ok(())
+}

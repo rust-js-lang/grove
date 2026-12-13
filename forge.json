@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "jobs": 2,
+  "tasks": [
+    {
+      "name": "format",
+      "argv": ["cargo", "fmt", "--check"],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "lint",
+      "argv": ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
+      "resources": ["cargo"],
+      "timeout_seconds": 900
+    },
+    {
+      "name": "check",
+      "needs": ["format", "lint"],
+      "argv": ["cargo", "test", "--locked"],
+      "resources": ["cargo"],
+      "timeout_seconds": 900
+    },
+    {
+      "name": "signed",
+      "needs": ["check"],
+      "argv": ["./build.sh"],
+      "resources": ["cargo", "release"],
+      "timeout_seconds": 900
+    },
+    {
+      "name": "publication",
+      "argv": ["sh", "tests/publication.sh"],
+      "timeout_seconds": 90
+    },
+    {
+      "name": "verify",
+      "needs": ["signed", "publication"],
+      "argv": ["python3", "-EBu", "tests/local.py", "verify"],
+      "resources": ["release"],
+      "timeout_seconds": 120
+    },
+    {
+      "name": "vm",
+      "needs": ["verify"],
+      "argv": ["python3", "-EBu", "tests/local.py", "vm"],
+      "resources": ["release", "vm"],
+      "timeout_seconds": 600
+    },
+    {
+      "name": "full",
+      "needs": ["verify"],
+      "argv": ["python3", "-EBu", "tests/local.py", "full"],
+      "resources": ["release", "vm", "cargo"],
+      "timeout_seconds": 14400
+    }
+  ]
+}
